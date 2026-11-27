@@ -85,9 +85,25 @@ class StatusWriter:
         return dict(self.state)
 
     def write(self) -> None:
+        # Atomic publish: temp file IN THE SAME DIRECTORY (a /tmp temp
+        # could live on another filesystem, making the rename a copy —
+        # or a crash window), flushed + fsynced before os.replace, and
+        # the directory fsynced after, so a power loss cannot resurrect
+        # a half-written status.
         tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(self.state, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, self.path)
+        try:
+            dir_fd = os.open(self.dir, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass  # directory fsync is best-effort (not portable)
 
     def snapshot(self) -> dict:
         return dict(self.state)
