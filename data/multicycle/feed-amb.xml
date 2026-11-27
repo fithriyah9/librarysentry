@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Multicycle demo fixture: an item whose deadline is stated without a
+     year ("29 November") — ambiguous for the shallow pass, resolvable by
+     the planner's escalation (deep) pass. -->
+<rss version="2.0">
+  <channel>
+    <title>Study Circle Announcements</title>
+    <link>https://example.org/study-circle</link>
+    <description>Announcements for the reading study circle.</description>
+    <item>
+      <title>Study circle registration open</title>
+      <link>https://example.org/study-circle/registration</link>
+      <guid>urn:multicycle:amb:1</guid>
+      <pubDate>Fri, 27 Nov 2026 09:00:00 GMT</pubDate>
+      <description>Registration for the study circle is now open. The registration deadline is 29 November.</description>
+    </item>
+  </channel>
+</rss>

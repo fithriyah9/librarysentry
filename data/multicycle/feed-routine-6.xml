@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Multicycle demo fixture: a routine feed, one plain item, no dates. -->
+<rss version="2.0">
+  <channel>
+    <title>Routine Reading 6</title>
+    <link>https://example.org/routine-6</link>
+    <description>Routine reading list number 6.</description>
+    <item>
+      <title>Reading notes, part 6</title>
+      <link>https://example.org/routine-6/notes</link>
+      <guid>urn:multicycle:routine:6</guid>
+      <pubDate>Thu, 26 Nov 2026 09:00:00 GMT</pubDate>
+      <description>Study notes on topic 6: summaries, questions, and connections to earlier reading.</description>
+    </item>
+  </channel>
+</rss>

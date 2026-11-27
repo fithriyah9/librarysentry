@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Multicycle demo fixture: a valid feed that never has items — the
+     quiet source whose AIMD interval widens cycle over cycle. -->
+<rss version="2.0">
+  <channel>
+    <title>Quiet Corner</title>
+    <link>https://example.org/quiet</link>
+    <description>A feed with nothing in it, on purpose.</description>
+  </channel>
+</rss>
