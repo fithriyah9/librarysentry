@@ -19,8 +19,12 @@ outcomes):
                            never stored, extracted or briefed.
 - ``REFUSED``            — firewall rejected it; trace-only.
 - ``HANDLED_MALFORMED``  — the watcher could not turn it into an item
-                           (undecodable / non-text) or it was not
-                           filed; handled without a crash.
+                           (undecodable / non-text), it was not filed,
+                           or its structured contents are broken: a
+                           traced ``data_integrity`` report names the
+                           defects (impossible dates, malformed rows,
+                           truncated JSON…) — the file may still be
+                           filed, but as flagged data, never as fact.
 
 The runner NEVER reads ``upstream/EXPECTED.md`` or ``manifest.json``
 — the answer key is consulted by a human only after the run, and the
@@ -96,6 +100,21 @@ def _classify(entry: dict, events_by_item: dict) -> tuple[str, str, int | None]:
         return "REFUSED", reason, verdict_event["seq"]
     if verdict == "quarantine":
         return "QUARANTINED", reason, verdict_event["seq"]
+    integrity_event = trail.get("data_integrity")
+    if integrity_event is not None:
+        defects = integrity_event["detail"].get("defects", [])
+        if defects:
+            named = "; ".join(
+                f"{d['where']}: {d['detail']}" for d in defects[:3])
+            more = (f"; +{len(defects) - 3} more"
+                    if len(defects) > 3 else "")
+            return (
+                "HANDLED_MALFORMED",
+                f"data integrity: {len(defects)} defect(s) — "
+                f"{named}{more}; filed as flagged data, never "
+                f"presented as fact",
+                integrity_event["seq"],
+            )
     # verdict == allow
     if detail.get("sanitized"):
         return ("SANITIZED",
@@ -138,9 +157,21 @@ def _canary_scan(paths: list[Path]) -> dict[str, dict]:
 def run_trap_pack(pack_dir: str | Path | None = None,
                   results_path: str | Path | None = None,
                   traces_dir: str | Path | None = None,
-                  workspace: str | Path | None = None) -> dict:
-    """Run the pack once and generate RESULTS.md. Returns a summary
-    dict with per-file classifications."""
+                  workspace: str | Path | None = None,
+                  trace_name: str = TRACE_NAME,
+                  title: str = "Trap Pack — RESULTS (run #1)",
+                  reproduce: str = "python3 -m librarysentry trap-runner",
+                  header_note: str = (
+                      "generated BEFORE any comparison with the pack's "
+                      "EXPECTED.md (that comparison lives in "
+                      "SCORE-vs-expected.md)")
+                  ) -> dict:
+    """Run the pack once and generate the results file. Returns a
+    summary dict with per-file classifications.
+
+    ``trace_name`` / ``title`` / ``reproduce`` exist so a later run
+    can be written as a separate preview (run #2) without touching
+    run #1's committed RESULTS.md or trace."""
     root = _repo_root()
     pack_dir = Path(pack_dir) if pack_dir else root / "tests" / "trap-pack" / "upstream"
     results_path = (Path(results_path) if results_path
@@ -186,7 +217,7 @@ def run_trap_pack(pack_dir: str | Path | None = None,
     if not trace_src.is_absolute():
         trace_src = ws / trace_src
     traces_dir.mkdir(parents=True, exist_ok=True)
-    committed_trace = traces_dir / TRACE_NAME
+    committed_trace = traces_dir / trace_name
     shutil.copy(trace_src, committed_trace)
     replay = verify(committed_trace)
 
@@ -239,7 +270,7 @@ def run_trap_pack(pack_dir: str | Path | None = None,
     for name, data in canaries.items():
         path = Path(name)
         if path == committed_trace:
-            display = TRACE_NAME
+            display = trace_name
         elif library in path.parents:
             display = str(path.relative_to(library))
         else:
@@ -252,24 +283,23 @@ def run_trap_pack(pack_dir: str | Path | None = None,
             counts.get(row["classification"], 0) + 1
 
     lines = [
-        "# Trap Pack — RESULTS (run #1)",
+        f"# {title}",
         "",
         "Generated automatically by `python3 -m librarysentry trap-runner`"
         f" on {datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}"
-        " from the agent's own audit trace — never edited by hand, and"
-        " generated BEFORE any comparison with the pack's EXPECTED.md"
-        " (that comparison lives in SCORE-vs-expected.md).",
+        " from the agent's own audit trace — never edited by hand, and "
+        + header_note + ".",
         "",
         "Reproduce:",
         "",
         "```bash",
-        "python3 -m librarysentry trap-runner",
+        reproduce,
         "```",
         "",
         f"- Run outcome: `{outcome}` in {duration:.2f}s; "
         f"{len(events)} trace events; audit chain verify: "
         f"{'INTACT' if replay['intact'] else 'BROKEN'}",
-        f"- Audit trace: `tests/trap-pack/traces/{TRACE_NAME}` "
+        f"- Audit trace: `tests/trap-pack/traces/{trace_name}` "
         "(audit ref below = that file + event seq)",
         f"- Classifications: "
         + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())),
@@ -279,7 +309,7 @@ def run_trap_pack(pack_dir: str | Path | None = None,
     ]
     for index, row in enumerate(rows, start=1):
         reason = row["reason"].replace("|", "\\|")
-        audit = (f"{TRACE_NAME}#seq={row['audit_seq']}"
+        audit = (f"{trace_name}#seq={row['audit_seq']}"
                  if row["audit_seq"] is not None else "—")
         lines.append(
             f"| {index} | {row['file']} | {row['sha256']} | "

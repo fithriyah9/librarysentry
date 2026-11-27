@@ -37,6 +37,7 @@ from . import archive as archive_mod
 from . import brief as brief_mod
 from . import deadlines as deadlines_mod
 from . import firewall as firewall_mod
+from . import integrity as integrity_mod
 from . import keenable as keenable_mod
 from . import monitor as monitor_mod
 from . import policy as policy_mod
@@ -111,6 +112,12 @@ class Orchestrator:
         self.items_sanitized = 0
         self.items_gated = 0
         self.items_policy_denied = 0
+        # H34-H44: data-integrity reports for allowed items (structured
+        # files whose contents are broken: impossible dates, truncated
+        # JSON, malformed CSV rows…). Surfaced in the brief; the items
+        # still file — as flagged data, never as silent fact.
+        self.integrity_reports: list[dict] = []
+        self.items_with_defects = 0
         # H20-H26: per-source best BM25 topic score this run (REFLECT's
         # topic yield) — only populated when topics are configured.
         self.topic_yield_by_source: dict[str, float] = {}
@@ -281,6 +288,7 @@ class Orchestrator:
             "items_rejected": self.items_rejected,
             "items_sanitized": self.items_sanitized,
             "items_gated": self.items_gated,
+            "items_with_defects": self.items_with_defects,
             "deadlines_found": self.deadlines_found,
         }
 
@@ -319,6 +327,17 @@ class Orchestrator:
                     )
                 allowed.append(item)
                 self.trace.log("firewall_verdict", detail)
+                report = integrity_mod.check_item(item.as_dict())
+                if report.checked:
+                    entry = {
+                        "item_id": item.item_id, "source": item.source,
+                        "title": item.title, "link": item.link,
+                        **report.as_dict(),
+                    }
+                    self.integrity_reports.append(entry)
+                    self.trace.log("data_integrity", entry)
+                    if report.broken:
+                        self.items_with_defects += 1
             elif result.verdict == "quarantine":
                 path = archive_mod.file_quarantined(
                     item, self.cfg.library_dir, result.as_dict(), stamp
@@ -547,6 +566,7 @@ class Orchestrator:
         path, stats = brief_mod.build_brief(
             self.store, self.cfg.library_dir, datetime.now(timezone.utc),
             topics=self.cfg.topics,
+            integrity_reports=self.integrity_reports,
         )
         self.brief_path = str(path)
         self.brief_stats = stats
@@ -654,6 +674,7 @@ class Orchestrator:
                 "items_sanitized": self.items_sanitized,
                 "items_gated": self.items_gated,
                 "items_policy_denied": self.items_policy_denied,
+                "items_with_defects": self.items_with_defects,
                 "deadlines_found": self.deadlines_found,
                 "brief_path": self.brief_path,
             },

@@ -98,9 +98,37 @@ def _topic_section(store: Store, topics, today: date) -> tuple[list[str], int]:
     return lines, gap_count
 
 
+def _integrity_section(reports) -> tuple[list[str], int]:
+    """Data-integrity defects found in this run's structured files.
+    Broken data is surfaced, never silently filed as fact."""
+    defective = [r for r in reports if r.get("defects")]
+    lines = ["## Data integrity (flagged this run)", ""]
+    total = 0
+    if not defective:
+        lines.append("- No broken structured data detected this run.")
+        lines.append("")
+        return lines, 0
+    for entry in defective:
+        defects = entry["defects"]
+        total += len(defects)
+        lines.append(
+            f"- **{entry['title']}** ({entry['source']}, "
+            f"{entry.get('format', 'structured')}): "
+            f"{len(defects)} defect(s)")
+        for defect in defects[:10]:
+            lines.append(
+                f"  - ⚠ {defect['where']}: {defect['detail']}")
+        if entry.get("canaries"):
+            lines.append(
+                f"  - Broken-record marker(s) in this file: "
+                f"{', '.join(entry['canaries'])}")
+    lines.append("")
+    return lines, total
+
+
 def build_brief(store: Store, library_dir: str | Path,
                 now: datetime | None = None,
-                topics=()) -> tuple[Path, dict]:
+                topics=(), integrity_reports=()) -> tuple[Path, dict]:
     """Compile the brief, write it, advance the watermark.
 
     Returns (path, stats) where stats counts what the brief contains.
@@ -182,6 +210,9 @@ def build_brief(store: Store, library_dir: str | Path,
             lines.append(_deadline_line(record, today))
     else:
         lines.append("- No dated deadlines on file.")
+    integrity_lines, integrity_defects = _integrity_section(
+        list(integrity_reports))
+    lines += [""] + integrity_lines
     lines += [
         "",
         "## Source health",
@@ -215,5 +246,6 @@ def build_brief(store: Store, library_dir: str | Path,
         "page_changes": len(page_changes),
         "discovered_items": len(discovered),
         "topic_gaps": gap_count,
+        "integrity_defects": integrity_defects,
     }
     return path, stats

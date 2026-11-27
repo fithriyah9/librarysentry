@@ -116,6 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="RESULTS.md output path")
     p_trap.add_argument("--traces-dir", default=None,
                         help="where the run's trace is committed")
+    p_trap.add_argument("--trace-name", default=None,
+                        help="committed trace filename (preview runs)")
+    p_trap.add_argument("--title", default=None,
+                        help="results document title (preview runs)")
     return parser
 
 
@@ -198,7 +202,9 @@ def main(argv: list[str] | None = None) -> int:
 
         result = run_trap_pack(
             pack_dir=args.pack_dir, results_path=args.results,
-            traces_dir=args.traces_dir)
+            traces_dir=args.traces_dir,
+            **({"trace_name": args.trace_name} if args.trace_name else {}),
+            **({"title": args.title} if args.title else {}))
         print(f"trap pack run: {result['outcome']} — "
               f"{result['files']} files in "
               f"{result['duration_seconds']}s; classifications: "
