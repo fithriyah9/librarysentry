@@ -2,6 +2,7 @@
 .env
 STOP
 STOP.json
+runtime/
 
 # Python
 __pycache__/
