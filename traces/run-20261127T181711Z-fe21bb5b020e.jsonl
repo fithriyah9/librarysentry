@@ -1,0 +1,22 @@
+{"detail": {"trace_file": "run-20261127T181711Z-fe21bb5b020e.jsonl"}, "event": "run_start", "run_id": "fe21bb5b020e", "seq": 1, "ts": "2026-11-27T18:17:11.039045Z"}
+{"detail": {"allowlist_hosts": [], "fetch_timeout_seconds": 15, "llm_enabled": false, "max_items_per_run": 50, "sources": ["sample-feed", "sample-docs"]}, "event": "run_config", "run_id": "fe21bb5b020e", "seq": 2, "ts": "2026-11-27T18:17:11.049108Z"}
+{"detail": {"phase": "watch"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 3, "ts": "2026-11-27T18:17:11.058209Z"}
+{"detail": {"owner_block": "H2-H8", "phase": "watch"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 4, "ts": "2026-11-27T18:17:11.067249Z"}
+{"detail": {"phase": "watch"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 5, "ts": "2026-11-27T18:17:11.076021Z"}
+{"detail": {"phase": "firewall"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 6, "ts": "2026-11-27T18:17:11.085059Z"}
+{"detail": {"owner_block": "H14-H20", "phase": "firewall"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 7, "ts": "2026-11-27T18:17:11.094368Z"}
+{"detail": {"phase": "firewall"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 8, "ts": "2026-11-27T18:17:11.107484Z"}
+{"detail": {"phase": "fetch"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 9, "ts": "2026-11-27T18:17:11.118987Z"}
+{"detail": {"owner_block": "H2-H8", "phase": "fetch"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 10, "ts": "2026-11-27T18:17:11.129411Z"}
+{"detail": {"phase": "fetch"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 11, "ts": "2026-11-27T18:17:11.139591Z"}
+{"detail": {"phase": "dedupe"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 12, "ts": "2026-11-27T18:17:11.148489Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "dedupe"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 13, "ts": "2026-11-27T18:17:11.157471Z"}
+{"detail": {"phase": "dedupe"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 14, "ts": "2026-11-27T18:17:11.170302Z"}
+{"detail": {"phase": "file"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 15, "ts": "2026-11-27T18:17:11.187486Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "file"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 16, "ts": "2026-11-27T18:17:11.196423Z"}
+{"detail": {"phase": "file"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 17, "ts": "2026-11-27T18:17:11.207821Z"}
+{"detail": {"phase": "brief"}, "event": "phase_start", "run_id": "fe21bb5b020e", "seq": 18, "ts": "2026-11-27T18:17:11.218941Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "brief"}, "event": "phase_pending", "run_id": "fe21bb5b020e", "seq": 19, "ts": "2026-11-27T18:17:11.228150Z"}
+{"detail": {"phase": "brief"}, "event": "phase_end", "run_id": "fe21bb5b020e", "seq": 20, "ts": "2026-11-27T18:17:11.237200Z"}
+{"detail": {"items_seen": 0}, "event": "run_summary", "run_id": "fe21bb5b020e", "seq": 21, "ts": "2026-11-27T18:17:11.245813Z"}
+{"detail": {"outcome": "completed"}, "event": "run_end", "run_id": "fe21bb5b020e", "seq": 22, "ts": "2026-11-27T18:17:11.254699Z"}

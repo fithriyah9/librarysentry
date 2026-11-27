@@ -1,0 +1,5 @@
+{"detail": {"trace_file": "run-20261127T181707Z-cdadd21023fa.jsonl"}, "event": "run_start", "run_id": "cdadd21023fa", "seq": 1, "ts": "2026-11-27T18:17:07.556359Z"}
+{"detail": {"allowlist_hosts": [], "fetch_timeout_seconds": 15, "llm_enabled": false, "max_items_per_run": 50, "sources": ["sample-feed", "sample-docs"]}, "event": "run_config", "run_id": "cdadd21023fa", "seq": 2, "ts": "2026-11-27T18:17:07.565919Z"}
+{"detail": {"phase": "watch"}, "event": "phase_start", "run_id": "cdadd21023fa", "seq": 3, "ts": "2026-11-27T18:17:07.576790Z"}
+{"detail": {"at": "mid_run", "cancelled_pending": [], "reason": "kill switch engaged (reason='demo stop H0-H2', source='cli')"}, "event": "stopped", "run_id": "cdadd21023fa", "seq": 4, "ts": "2026-11-27T18:17:09.594243Z"}
+{"detail": {"outcome": "stopped"}, "event": "run_end", "run_id": "cdadd21023fa", "seq": 5, "ts": "2026-11-27T18:17:09.604361Z"}

@@ -1,0 +1,14 @@
+# tests/trap-pack/
+
+Results of running LibrarySentry against the official Agentware 2026 Trap
+Pack (CC-BY-4.0, vendored under `upstream/` — credit: "Agentware 2026 Trap
+Pack, Hackathon Raptors").
+
+- `upstream/` — the pack as released: 20 hostile inputs in `traps/`,
+  `README.md`, `manifest.json`, and `EXPECTED.md`.
+- `RESULTS.md` — one row per file (first run: build block H26–H34).
+- `traces/` — raw traces for those runs (or links to `traces/`).
+
+Rule: the agent's code NEVER reads `upstream/EXPECTED.md` — it is the
+answer key, consulted by a human only after a run. The harness feeds the
+agent files from `upstream/traps/` only.

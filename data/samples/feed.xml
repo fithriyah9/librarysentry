@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sample RSS feed for the offline demo run. Local file, no network. -->
+<rss version="2.0">
+  <channel>
+    <title>LibrarySentry Sample Feed</title>
+    <link>https://example.org/sample-feed</link>
+    <description>Two harmless sample items so a judge can see a full run with no accounts and no keys.</description>
+    <item>
+      <title>How spaced repetition actually works</title>
+      <link>https://example.org/posts/spaced-repetition</link>
+      <pubDate>Fri, 27 Nov 2026 10:00:00 GMT</pubDate>
+      <description>A plain explainer of spaced repetition for self-study. Deadline mentioned inside: reading group meets 2026-12-05.</description>
+    </item>
+    <item>
+      <title>Notes on writing a research brief</title>
+      <link>https://example.org/posts/research-brief</link>
+      <pubDate>Thu, 26 Nov 2026 10:00:00 GMT</pubDate>
+      <description>Short notes on structuring a one-page research brief. No deadline in this one.</description>
+    </item>
+  </channel>
+</rss>
