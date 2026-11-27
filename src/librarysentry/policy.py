@@ -20,10 +20,10 @@ what the agent did but what it refused or deferred, and why.
 
 Currently wired into the run loop:
 
-- ``write_note`` in the FILE phase — overwriting a note whose on-disk
-  content hash differs from the hash the store recorded is GATED: the
-  file changed outside the agent (a human edit, another tool), and
-  clobbering it would be irreversible.
+- ``write_note`` in the FILE phase — overwriting a note whose bytes no
+  longer hash to the value the store recorded when the agent wrote them
+  is GATED: the file changed outside the agent (a human edit, another
+  tool), and clobbering it would be irreversible.
 - ``file_item`` in the FILE phase — filing stops at the per-run cap.
 
 The fetch layer enforces the same table's ``fetch`` rule inline (host
@@ -86,22 +86,23 @@ def _check_confinement(ctx: dict) -> PolicyDecision | None:
 def _check_external_modification(ctx: dict) -> PolicyDecision | None:
     if not ctx.get("exists"):
         return None
-    disk_hash = ctx.get("disk_content_hash")
-    expected = ctx.get("expected_content_hash")
-    if disk_hash is not None and expected is not None and disk_hash != expected:
-        return PolicyDecision(
-            "gate", "note_externally_modified",
-            "the note on disk was changed outside the agent (disk hash "
-            f"{disk_hash[:12]}… != recorded hash {expected[:12]}…); "
-            "overwriting would destroy that edit, so an operator must "
-            "confirm — unattended runs skip the overwrite",
-        )
-    if disk_hash is None:
+    recorded = ctx.get("recorded_note_sha256")
+    if recorded is None:
         return PolicyDecision(
             "gate", "note_unverifiable",
-            "a file already exists at the note path but carries no "
-            "recorded content hash; refusing to overwrite an unknown file "
+            "a file already exists at the note path but the agent has no "
+            "record of writing it; refusing to overwrite an unknown file "
             "without operator confirmation",
+        )
+    disk = ctx.get("disk_note_sha256")
+    if disk is not None and disk != recorded:
+        return PolicyDecision(
+            "gate", "note_externally_modified",
+            "the note on disk was changed outside the agent (its bytes "
+            f"hash {disk[:12]}… != the hash recorded when the agent "
+            f"wrote it, {recorded[:12]}…); overwriting would destroy "
+            "that edit, so an operator must confirm — unattended runs "
+            "skip the overwrite",
         )
     return None
 
@@ -140,8 +141,10 @@ RULES: dict[str, dict] = {
     },
     "write_note": {
         "description": "write or overwrite an archived note",
-        "context": "library_dir, target, exists, disk_content_hash, "
-                   "expected_content_hash, new_content_hash",
+        "context": "library_dir, target, exists, disk_content_hash "
+                   "(front matter), new_content_hash, disk_note_sha256 "
+                   "(bytes on disk), recorded_note_sha256 (bytes as the "
+                   "agent last wrote them)",
         "checks": [_check_confinement, _check_already_filed,
                    _check_external_modification],
     },

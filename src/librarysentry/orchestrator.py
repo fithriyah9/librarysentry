@@ -28,6 +28,7 @@ for the loop's REFLECT step.
 
 from __future__ import annotations
 
+import hashlib
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,9 +101,9 @@ class Orchestrator:
         # H14-H20: firewall + policy outcomes, and the live monitor.
         self.items_quarantined = 0
         self.items_rejected = 0
+        self.items_sanitized = 0
         self.items_gated = 0
         self.items_policy_denied = 0
-        self._prev_hashes: dict[str, str | None] = {}
         self.monitor = monitor if monitor is not None else monitor_mod.StatusWriter(
             monitor_mod.runtime_dir_for(cfg.trace_dir),
             run_id=trace.run_id,
@@ -246,6 +247,7 @@ class Orchestrator:
             "items_filed": self.items_filed,
             "items_quarantined": self.items_quarantined,
             "items_rejected": self.items_rejected,
+            "items_sanitized": self.items_sanitized,
             "items_gated": self.items_gated,
             "deadlines_found": self.deadlines_found,
         }
@@ -254,6 +256,9 @@ class Orchestrator:
         """FIREWALL: classify every collected item before it is used.
 
         - allow → flows on to dedupe/file/brief (still untrusted data).
+          Borderline items are allowed only in sanitized form: active
+          control tokens are stripped from the content that flows on,
+          and the filed note is tagged [FIREWALL: SANITIZED_FOR_REVIEW].
         - quarantine → filed separately under library/quarantine/,
           clearly marked; never stored, never deadline-extracted, never
           briefed. The agent does not act on it; a human may review it.
@@ -270,6 +275,16 @@ class Orchestrator:
             detail = {"item_id": item.item_id, "source": item.source,
                       **result.as_dict()}
             if result.verdict == "allow":
+                if result.sanitized and result.clean_content is not None:
+                    item.content = result.clean_content
+                    item.content_hash = watchers_mod.content_hash(
+                        result.clean_content)
+                    item.meta["firewall_sanitized"] = True
+                    self.items_sanitized += 1
+                    detail["note"] = (
+                        "control tokens stripped; filed copy tagged "
+                        "[FIREWALL: SANITIZED_FOR_REVIEW]"
+                    )
                 allowed.append(item)
                 self.trace.log("firewall_verdict", detail)
             elif result.verdict == "quarantine":
@@ -323,10 +338,6 @@ class Orchestrator:
             escalated = item.source in self.escalated_sources
             if escalated:
                 escalated_seen.add(item.source)
-            existing = self.store.get_item(item.item_id)
-            self._prev_hashes[item.item_id] = (
-                existing["content_hash"] if existing else None
-            )
             classification = self.store.classify(item)
             self.trace.log(
                 f"item_{classification}",
@@ -406,6 +417,7 @@ class Orchestrator:
                 )
                 continue
             target = notes_dir / archive_mod.note_filename(item)
+            record = self.store.get_item(item.item_id) or {}
             write_decision = policy_mod.evaluate(
                 "write_note",
                 {
@@ -416,7 +428,11 @@ class Orchestrator:
                         archive_mod.note_content_hash(target)
                         if target.exists() else None
                     ),
-                    "expected_content_hash": self._prev_hashes.get(item.item_id),
+                    "disk_note_sha256": (
+                        hashlib.sha256(target.read_bytes()).hexdigest()
+                        if target.exists() else None
+                    ),
+                    "recorded_note_sha256": record.get("note_sha256"),
                     "new_content_hash": item.content_hash,
                 },
             )
@@ -439,6 +455,10 @@ class Orchestrator:
                 # this content — count it as filed, write nothing.
                 if write_decision.rule == "already_filed":
                     self.store.set_archive_path(item.item_id, str(target))
+                    self.store.set_note_hash(
+                        item.item_id,
+                        hashlib.sha256(target.read_bytes()).hexdigest(),
+                    )
                     self.items_filed += 1
                     self.trace.log(
                         "item_filed",
@@ -455,6 +475,10 @@ class Orchestrator:
                 item, self.cfg.library_dir, first_seen, updated
             )
             self.store.set_archive_path(item.item_id, str(path))
+            self.store.set_note_hash(
+                item.item_id,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
             self.items_filed += 1
             self.trace.log(
                 "item_filed",
@@ -530,6 +554,7 @@ class Orchestrator:
                 "items_filed": self.items_filed,
                 "items_quarantined": self.items_quarantined,
                 "items_rejected": self.items_rejected,
+                "items_sanitized": self.items_sanitized,
                 "items_gated": self.items_gated,
                 "items_policy_denied": self.items_policy_denied,
                 "deadlines_found": self.deadlines_found,

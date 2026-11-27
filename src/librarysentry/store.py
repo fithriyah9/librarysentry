@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS items (
     last_seen TEXT NOT NULL,
     last_changed TEXT NOT NULL,
     times_seen INTEGER NOT NULL DEFAULT 1,
-    archive_path TEXT
+    archive_path TEXT,
+    note_sha256 TEXT
 );
 CREATE TABLE IF NOT EXISTS deadlines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -195,6 +196,15 @@ class Store:
                 self.conn.execute(
                     f"ALTER TABLE source_state ADD COLUMN {column} {ddl}"
                 )
+        # items.note_sha256 (H14-H20): sha256 of the note file's bytes as
+        # the agent last wrote them — the policy engine's evidence that a
+        # note on disk was or was not changed outside the agent.
+        item_columns = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(items)")
+        }
+        if "note_sha256" not in item_columns:
+            self.conn.execute("ALTER TABLE items ADD COLUMN note_sha256 TEXT")
 
     def close(self) -> None:
         self.conn.close()
@@ -255,6 +265,14 @@ class Store:
     def set_archive_path(self, item_id: str, path: str) -> None:
         self.conn.execute(
             "UPDATE items SET archive_path = ? WHERE item_id = ?", (path, item_id)
+        )
+        self.conn.commit()
+
+    def set_note_hash(self, item_id: str, sha256: str) -> None:
+        """Record the sha256 of the note file as the agent just wrote it."""
+        self.conn.execute(
+            "UPDATE items SET note_sha256 = ? WHERE item_id = ?",
+            (sha256, item_id),
         )
         self.conn.commit()
 
