@@ -87,6 +87,30 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    source TEXT,
+    topic TEXT,
+    dedupe_key TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    detail TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    outcome TEXT,
+    produced TEXT,
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
+CREATE TABLE IF NOT EXISTS page_snapshots (
+    source TEXT PRIMARY KEY,
+    clean_text TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS term_df (
+    term TEXT PRIMARY KEY,
+    df INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -133,6 +157,15 @@ class SourceState:
     escalation_cooldown_until: str | None = None
     content_fingerprint: str | None = None
     ewma_items_seen: float = 0.0
+    # H20-H26: where a healed source actually lives now (set by an
+    # AUTONOMOUS_SOURCE_HEAL; the config keeps the original URL).
+    current_url: str | None = None
+    # H20-H26: BM25 topic-yield memory — REFLECT folds each check's
+    # best topic score in; PLAN reads the boost/throttle flags.
+    topic_yield_streak: int = 0
+    topic_boost: bool = False
+    topic_throttled: bool = False
+    last_topic_yield: float | None = None
 
     def as_dict(self) -> dict:
         return {
@@ -157,6 +190,14 @@ class SourceState:
             "escalation_cooldown_until": self.escalation_cooldown_until,
             "content_fingerprint": self.content_fingerprint,
             "ewma_items_seen": round(self.ewma_items_seen, 3),
+            "current_url": self.current_url,
+            "topic_yield_streak": self.topic_yield_streak,
+            "topic_boost": self.topic_boost,
+            "topic_throttled": self.topic_throttled,
+            "last_topic_yield": (
+                round(self.last_topic_yield, 4)
+                if self.last_topic_yield is not None else None
+            ),
         }
 
 
@@ -205,6 +246,31 @@ class Store:
         }
         if "note_sha256" not in item_columns:
             self.conn.execute("ALTER TABLE items ADD COLUMN note_sha256 TEXT")
+        # H20-H26 item columns: per-topic BM25 scores (JSON), how the
+        # item entered the library ("watch" | "keenable_goal"), and its
+        # token length for the BM25 corpus statistics.
+        for column, ddl in (
+            ("topics", "TEXT"),
+            ("origin", "TEXT NOT NULL DEFAULT 'watch'"),
+            ("doc_len", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if column not in item_columns:
+                self.conn.execute(
+                    f"ALTER TABLE items ADD COLUMN {column} {ddl}"
+                )
+        # H20-H26 source_state columns: healed URL + topic-yield memory.
+        state_additions = {
+            "current_url": "TEXT",
+            "topic_yield_streak": "INTEGER NOT NULL DEFAULT 0",
+            "topic_boost": "INTEGER NOT NULL DEFAULT 0",
+            "topic_throttled": "INTEGER NOT NULL DEFAULT 0",
+            "last_topic_yield": "REAL",
+        }
+        for column, ddl in state_additions.items():
+            if column not in existing:
+                self.conn.execute(
+                    f"ALTER TABLE source_state ADD COLUMN {column} {ddl}"
+                )
 
     def close(self) -> None:
         self.conn.close()
@@ -243,27 +309,116 @@ class Store:
             return "duplicate"
         return "updated"
 
-    def record_item(self, item, classification: str, now: datetime | None = None) -> None:
-        """Insert a new item, or refresh an existing one after an update."""
+    def record_item(self, item, classification: str, now: datetime | None = None,
+                    topic_scores: dict | None = None,
+                    origin: str = "watch") -> None:
+        """Insert a new item, or refresh an existing one after an update.
+
+        ``topic_scores`` (H20-H26) is the item's BM25 score per research
+        topic; it is stored as JSON and folded into the corpus document
+        frequencies so later items score against a growing corpus.
+        """
+        import json as _json
+
+        from .relevance import tokenize
+
         stamp = _iso(now or utcnow())
+        tokens = tokenize(f"{item.title}\n{item.content}")
         if classification == "new":
             self.conn.execute(
                 "INSERT INTO items (item_id, source, kind, title, link,"
                 " published, content_hash, first_seen, last_seen,"
-                " last_changed, times_seen) VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                " last_changed, times_seen, topics, origin, doc_len)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
                 (
                     item.item_id, item.source, item.kind, item.title, item.link,
                     item.published, item.content_hash, stamp, stamp, stamp,
+                    _json.dumps(topic_scores or {}), origin, len(tokens),
                 ),
             )
+            self._fold_corpus(tokens)
         else:
             self.conn.execute(
                 "UPDATE items SET content_hash = ?, title = ?, link = ?,"
-                " last_seen = ?, last_changed = ?,"
+                " last_seen = ?, last_changed = ?, topics = ?,"
                 " times_seen = times_seen + 1 WHERE item_id = ?",
-                (item.content_hash, item.title, item.link, stamp, stamp, item.item_id),
+                (item.content_hash, item.title, item.link, stamp, stamp,
+                 _json.dumps(topic_scores or {}), item.item_id),
             )
         self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # BM25 corpus statistics (relevance.py reads these)
+    # ------------------------------------------------------------------
+
+    def _fold_corpus(self, tokens: list[str]) -> None:
+        """Fold one new document into the corpus statistics."""
+        for term in set(tokens):
+            self.conn.execute(
+                "INSERT INTO term_df (term, df) VALUES (?, 1)"
+                " ON CONFLICT(term) DO UPDATE SET df = df + 1",
+                (term,),
+            )
+        docs = int(self.get_meta("corpus_docs") or 0) + 1
+        total = int(self.get_meta("corpus_total_len") or 0) + len(tokens)
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('corpus_docs', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(docs),),
+        )
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('corpus_total_len', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(total),),
+        )
+
+    def corpus_stats(self, terms: list[str]) -> tuple[dict[str, int], int, float]:
+        """(df for the given terms, document count, mean document length)."""
+        docs = int(self.get_meta("corpus_docs") or 0)
+        total = int(self.get_meta("corpus_total_len") or 0)
+        avgdl = (total / docs) if docs else 0.0
+        df: dict[str, int] = {}
+        for term in terms:
+            row = self.conn.execute(
+                "SELECT df FROM term_df WHERE term = ?", (term,)
+            ).fetchone()
+            df[term] = row["df"] if row else 0
+        return df, docs, avgdl
+
+    def topic_note_count(self, topic: str, threshold: float) -> int:
+        """Filed notes whose stored BM25 score for ``topic`` clears the
+        relevance threshold — the topic's library coverage."""
+        import json as _json
+
+        count = 0
+        for row in self.conn.execute(
+            "SELECT topics FROM items WHERE topics IS NOT NULL"
+        ):
+            try:
+                scores = _json.loads(row["topics"] or "{}")
+            except ValueError:
+                continue
+            if scores.get(topic, 0.0) >= threshold:
+                count += 1
+        return count
+
+    def items_by_origin_since(self, origin: str,
+                              stamp_iso: str | None) -> list[dict]:
+        """Items of one origin first seen or changed after a stamp —
+        the brief's 'autonomously discovered' section reads these."""
+        if stamp_iso is None:
+            rows = self.conn.execute(
+                "SELECT * FROM items WHERE origin = ? ORDER BY first_seen",
+                (origin,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM items WHERE origin = ?"
+                " AND (first_seen > ? OR last_changed > ?)"
+                " ORDER BY first_seen",
+                (origin, stamp_iso, stamp_iso),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def touch_item(self, item, now: datetime | None = None) -> None:
         """A duplicate was seen again: bump last_seen / times_seen only."""
@@ -437,8 +592,10 @@ class Store:
             " circuit_trips, base_interval_s, current_interval_s,"
             " consecutive_empty, nearest_deadline_at, pending_escalations,"
             " escalation_attempts, escalation_cooldown_until,"
-            " content_fingerprint, ewma_items_seen, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " content_fingerprint, ewma_items_seen, current_url,"
+            " topic_yield_streak, topic_boost, topic_throttled,"
+            " last_topic_yield, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(source) DO UPDATE SET health = excluded.health,"
             " consecutive_failures = excluded.consecutive_failures,"
             " total_checks = excluded.total_checks,"
@@ -459,6 +616,11 @@ class Store:
             " escalation_cooldown_until = excluded.escalation_cooldown_until,"
             " content_fingerprint = excluded.content_fingerprint,"
             " ewma_items_seen = excluded.ewma_items_seen,"
+            " current_url = excluded.current_url,"
+            " topic_yield_streak = excluded.topic_yield_streak,"
+            " topic_boost = excluded.topic_boost,"
+            " topic_throttled = excluded.topic_throttled,"
+            " last_topic_yield = excluded.last_topic_yield,"
             " updated_at = excluded.updated_at",
             (
                 state.source, state.health, state.consecutive_failures,
@@ -469,7 +631,10 @@ class Store:
                 state.current_interval_s, state.consecutive_empty,
                 state.nearest_deadline_at, state.pending_escalations,
                 state.escalation_attempts, state.escalation_cooldown_until,
-                state.content_fingerprint, state.ewma_items_seen, stamp,
+                state.content_fingerprint, state.ewma_items_seen,
+                state.current_url, state.topic_yield_streak,
+                int(state.topic_boost), int(state.topic_throttled),
+                state.last_topic_yield, stamp,
             ),
         )
         self.conn.commit()
@@ -502,3 +667,163 @@ class Store:
             (key, value),
         )
         self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Goals (H20-H26): the loop's self-assigned work queue
+    # ------------------------------------------------------------------
+
+    def add_goal(self, kind: str, dedupe_key: str, reason: str,
+                 source: str | None = None, topic: str | None = None,
+                 detail: dict | None = None,
+                 now: datetime | None = None) -> int | None:
+        """Queue a goal unless an identical one is already open.
+
+        Returns the new goal's id, or None when an open goal with the
+        same dedupe key exists (REFLECT re-derives the same conditions
+        every cycle; the queue must not fill with copies).
+        """
+        import json as _json
+
+        row = self.conn.execute(
+            "SELECT id FROM goals WHERE dedupe_key = ? AND status = 'open'",
+            (dedupe_key,),
+        ).fetchone()
+        if row is not None:
+            return None
+        stamp = _iso(now or utcnow())
+        cursor = self.conn.execute(
+            "INSERT INTO goals (kind, source, topic, dedupe_key, reason,"
+            " detail, created_at) VALUES (?,?,?,?,?,?,?)",
+            (kind, source, topic, dedupe_key, reason,
+             _json.dumps(detail or {}), stamp),
+        )
+        self.conn.commit()
+        return cursor.lastrowid
+
+    def open_goals(self, limit: int = 50) -> list[dict]:
+        import json as _json
+
+        rows = self.conn.execute(
+            "SELECT * FROM goals WHERE status = 'open' ORDER BY id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        goals = []
+        for row in rows:
+            goal = dict(row)
+            try:
+                goal["detail"] = _json.loads(goal.get("detail") or "{}")
+            except ValueError:
+                goal["detail"] = {}
+            goals.append(goal)
+        return goals
+
+    def close_goal(self, goal_id: int, outcome: str,
+                   produced: list[str] | None = None,
+                   now: datetime | None = None) -> None:
+        import json as _json
+
+        stamp = _iso(now or utcnow())
+        self.conn.execute(
+            "UPDATE goals SET status = 'done', outcome = ?, produced = ?,"
+            " closed_at = ? WHERE id = ?",
+            (outcome, _json.dumps(produced or []), stamp, goal_id),
+        )
+        self.conn.commit()
+
+    def goal_counts(self) -> dict:
+        row = self.conn.execute(
+            "SELECT"
+            " (SELECT COUNT(*) FROM goals WHERE status = 'open') AS open_n,"
+            " (SELECT COUNT(*) FROM goals WHERE status = 'done') AS done_n"
+        ).fetchone()
+        return {"open": row["open_n"], "done": row["done_n"]}
+
+    # ------------------------------------------------------------------
+    # Web page snapshots + pending change reports (H20-H26)
+    # ------------------------------------------------------------------
+
+    def get_page_snapshot(self, source: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT clean_text FROM page_snapshots WHERE source = ?",
+            (source,),
+        ).fetchone()
+        return row["clean_text"] if row else None
+
+    def set_page_snapshot(self, source: str, clean_text: str,
+                          now: datetime | None = None) -> None:
+        stamp = _iso(now or utcnow())
+        self.conn.execute(
+            "INSERT INTO page_snapshots (source, clean_text, updated_at)"
+            " VALUES (?,?,?) ON CONFLICT(source) DO UPDATE SET"
+            " clean_text = excluded.clean_text,"
+            " updated_at = excluded.updated_at",
+            (source, clean_text, stamp),
+        )
+        self.conn.commit()
+
+    _PENDING_CHANGES_KEY = "pending_page_changes"
+
+    def add_pending_page_change(self, change: dict) -> None:
+        """Queue a semantic-diff report for the next brief."""
+        import json as _json
+
+        raw = self.get_meta(self._PENDING_CHANGES_KEY)
+        changes = []
+        if raw:
+            try:
+                changes = _json.loads(raw)
+            except ValueError:
+                changes = []
+        changes.append(change)
+        self.set_meta(self._PENDING_CHANGES_KEY, _json.dumps(changes))
+
+    def take_pending_page_changes(self) -> list[dict]:
+        """Read and clear the queued page-change reports (brief input)."""
+        import json as _json
+
+        raw = self.get_meta(self._PENDING_CHANGES_KEY)
+        if not raw:
+            return []
+        try:
+            changes = _json.loads(raw)
+        except ValueError:
+            changes = []
+        self.set_meta(self._PENDING_CHANGES_KEY, "[]")
+        return changes
+
+    # ------------------------------------------------------------------
+    # Goal-trigger queries (H20-H26)
+    # ------------------------------------------------------------------
+
+    def source_deadline_count(self, source: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM deadlines WHERE source = ?",
+            (source,),
+        ).fetchone()
+        return row["n"]
+
+    def urgent_thin_deadlines(self, today, within_days: int = 3) -> list[dict]:
+        """Dated deadlines due within ``within_days`` that lack details:
+        the date itself is ambiguous, or the item carries no link.
+        These are the loop's ENRICHMENT_GOAL triggers."""
+        from datetime import timedelta
+
+        horizon = (today + timedelta(days=within_days)).isoformat()
+        rows = self.conn.execute(
+            "SELECT d.*, i.title AS item_title, i.link AS item_link"
+            " FROM deadlines d JOIN items i ON i.item_id = d.item_id"
+            " WHERE d.due_date IS NOT NULL AND d.due_date >= ?"
+            " AND d.due_date <= ?"
+            " AND (d.ambiguous = 1 OR i.link IS NULL OR i.link = '')"
+            " ORDER BY d.due_date",
+            (today.isoformat(), horizon),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def filed_notes(self) -> list[dict]:
+        """Items that have a note on disk (dead-citation scan input)."""
+        rows = self.conn.execute(
+            "SELECT item_id, source, title, link, archive_path, topics"
+            " FROM items WHERE archive_path IS NOT NULL"
+        ).fetchall()
+        return [dict(r) for r in rows]

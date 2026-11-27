@@ -19,6 +19,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .relevance import Topic
+
 
 class ConfigError(ValueError):
     pass
@@ -46,6 +48,14 @@ class Config:
     llm_api_key: str | None = None
     sources: list[Source] = field(default_factory=list)
     allowlist_hosts: list[str] = field(default_factory=list)
+    # Research topics for the BM25 relevance engine (relevance.py):
+    # the loop scores every item against these and lets topic yield
+    # steer its priorities. Empty = relevance engine off (pre-H20
+    # behaviour, byte for byte).
+    topics: list[Topic] = field(default_factory=list)
+    # Keenable discovery budget per autonomy cycle (keenable.py). The
+    # API key itself comes from the KEENABLE_API_KEY env var only.
+    keenable_max_calls_per_cycle: int = 5
 
     @property
     def root(self) -> Path:
@@ -86,6 +96,7 @@ def load_config(path: str | Path | None = None) -> Config:
     paths = data.get("paths", {})
     llm = data.get("llm", {})
     allow = data.get("allowlist", {})
+    keen = data.get("keenable", {})
 
     cfg = Config(
         max_items_per_run=_env_int(
@@ -102,6 +113,9 @@ def load_config(path: str | Path | None = None) -> Config:
         llm_provider=str(llm.get("provider", "")),
         llm_model=str(llm.get("model", "")),
         allowlist_hosts=[str(h).lower() for h in allow.get("hosts", [])],
+        keenable_max_calls_per_cycle=max(
+            0, int(keen.get("max_calls_per_cycle", 5))
+        ),
     )
     if cfg.llm_enabled:
         cfg.llm_api_key = os.environ.get("LIBRARYSENTRY_LLM_API_KEY")
@@ -124,6 +138,21 @@ def load_config(path: str | Path | None = None) -> Config:
                 kind=kind,
                 url=str(src["url"]),
                 enabled=bool(src.get("enabled", True)),
+            )
+        )
+
+    for topic in data.get("topics", []):
+        name = str(topic.get("name", "")).strip()
+        if not name:
+            raise ConfigError("[[topics]] entry without a name")
+        cfg.topics.append(
+            Topic(
+                name=name,
+                keywords=[str(k) for k in topic.get("keywords", [])],
+                target_deadline=(
+                    str(topic["target_deadline"])
+                    if topic.get("target_deadline") else None
+                ),
             )
         )
 
