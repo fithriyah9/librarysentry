@@ -209,6 +209,7 @@ class TestOrchestratorObserve(unittest.TestCase):
             (docs / "two.md").write_text("# Two\n\nSecond doc.\n", encoding="utf-8")
             cfg = Config(
                 trace_dir=root / "traces",
+                library_dir=root / "library",
                 sources=[Source(name="docs", kind="folder", url=str(docs))],
             )
             orch, outcome, events = self._run(cfg, root)
@@ -234,6 +235,7 @@ class TestOrchestratorObserve(unittest.TestCase):
                 (docs / f"doc{n}.md").write_text(f"# Doc {n}\n", encoding="utf-8")
             cfg = Config(
                 trace_dir=root / "traces",
+                library_dir=root / "library",
                 max_items_per_run=2,
                 sources=[Source(name="docs", kind="folder", url=str(docs))],
             )
@@ -249,6 +251,7 @@ class TestOrchestratorObserve(unittest.TestCase):
             root = Path(tmp)
             cfg = Config(
                 trace_dir=root / "traces",
+                library_dir=root / "library",
                 sources=[
                     Source(name="gone", kind="folder", url=str(root / "missing")),
                     Source(name="alsogone", kind="rss", url=str(root / "missing.xml")),

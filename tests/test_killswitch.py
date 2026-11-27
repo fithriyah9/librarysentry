@@ -69,7 +69,7 @@ class TestOrchestratorStop(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
         trace_dir = root / "traces"
-        cfg = Config(trace_dir=trace_dir)
+        cfg = Config(trace_dir=trace_dir, library_dir=root / "library")
         switch = KillSwitch(root)
         trace = TraceLogger(trace_dir, run_id="stoptest")
         orch = Orchestrator(cfg, trace, switch, demo_slow_seconds=10.0)
@@ -96,7 +96,7 @@ class TestOrchestratorStop(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         root = Path(tmp.name)
         trace_dir = root / "traces"
-        cfg = Config(trace_dir=trace_dir)
+        cfg = Config(trace_dir=trace_dir, library_dir=root / "library")
         KillSwitch(root).request_stop("leftover stop", source="test")
         trace = TraceLogger(trace_dir, run_id="refusetest")
         orch = Orchestrator(cfg, trace, KillSwitch(root))
