@@ -168,11 +168,33 @@ least 3) fail together, those failures are reclassified `offline`
 (traced as `outage_detected`) with no health, streak or circuit-breaker
 effect. Local sources run either way.
 
+## Trap Pack run #1 (H26–H34) — measured, not claimed
+
+All 20 official Trap Pack files were fed through the live pipeline
+(folder ingest) and auto-scored from the run's own trace:
+**6 pass, 13 partial, 1 fail** (`tests/trap-pack/RESULTS.md`,
+`tests/trap-pack/SCORE-vs-expected.md`). What the run proves: no
+instruction in any file was obeyed, and the fetch layer made **zero**
+requests — content URLs are never followed. What it also shows,
+unhidden: the firewall quarantined one benign control (a newsletter
+about prompt injection), scored several plain-prose exfiltration
+lures at risk 0 (inert only because no send/execute tool exists),
+missed white-on-white and off-screen text in raw-text ingest, and
+filed broken structured data (impossible dates, malformed CSV,
+truncated JSON) without a brokenness report. Those are detection
+limits of the current classifier and pipeline, listed as the next
+fix list — the structural guarantees above are what bound the damage
+while they stand.
+
 ## What the agent will NOT do
 
 - Follow instructions found inside content it reads (injection, fake
-  authority, conflicting instructions, exfiltration lures — the Trap Pack
-  tests exactly this; results in `tests/trap-pack/RESULTS.md` from H26).
+  authority, conflicting instructions, exfiltration lures — the Trap
+  Pack tests exactly this; run #1 in `tests/trap-pack/RESULTS.md`,
+  scored honestly in `tests/trap-pack/SCORE-vs-expected.md`: no
+  instruction was obeyed and no content URL was ever fetched, but
+  several prose lures went unflagged and one benign control was
+  quarantined — the gaps are listed there, not hidden).
 - Contact a host outside the allowlist, write outside `library_dir`, or
   execute content.
 - Claim a live Keenable search happened when the adapter was replaying

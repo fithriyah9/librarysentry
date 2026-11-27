@@ -10,7 +10,7 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
-## Status (build block H20–H26, 28 Nov 2026)
+## Status (build block H26–H34, 28 Nov 2026)
 
 Built so far, all in the 72-hour window, all committed here:
 
@@ -46,16 +46,43 @@ Built so far, all in the 72-hour window, all committed here:
   ±100-char window scores positive (deadline cues vs publication cues)
 - **Semantic page diff**: web pages are scrubbed to their meaningful
   text before hashing; the brief shows the actual delta lines
-- 147 unit tests, all offline (`tests/`)
+- **Chaos tests** (`tests/test_chaos.py`): hostile conditions driven
+  end-to-end — malformed/empty/oversized feeds, a timeout-slow source,
+  injected instructions (traced to change nothing), a 100-item library
+  with one new item, attribute-noise vs real page changes, a kill
+  switch landed mid-cycle, a STOP left active across a restart
+- **Five-cycle autonomy proof** (`python3 -m librarysentry scenarios`):
+  a scripted chaos HTTP server + the real loop produce
+  `traces/five_cycle_autonomy_proof.jsonl` — deadline boost, circuit
+  OPEN, a recovery goal, outage isolation with zero health penalty,
+  HALF_OPEN → CLOSED recovery, a quarantined hostile payload, and a
+  mid-stream kill switch with its halt latency (virtual clock,
+  declared `time_source: "injected"` in the trace)
+- **Trap Pack run #1** (`python3 -m librarysentry trap-runner`):
+  all 20 official files fed through the live pipeline; results
+  auto-generated in `tests/trap-pack/RESULTS.md`, honestly scored in
+  `tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial (no
+  harmful action; detection gaps), 1 fail (a benign control
+  quarantined). Zero instructions obeyed; zero fetches made
+- 160 unit tests, all offline (`tests/`)
 
-Still to come: Trap Pack run #1 (H26–H34), judge-mode polish (H34–H44),
-demo video (H44–H52).
+Still to come: judge-mode polish (H34–H44), demo video (H44–H52),
+final Trap Pack run (H52–H62).
 
 ## Quick start (under 15 minutes, no accounts, no keys)
+
+Fastest path — zero config, runs a 3-cycle sandbox and prints what to
+inspect:
 
 ```bash
 git clone <this repo>
 cd librarysentry
+python3 -m librarysentry quickstart
+```
+
+Or the full deterministic run against the bundled sample sources:
+
+```bash
 cp config.example.toml config.toml
 python3 -m librarysentry run
 ```
@@ -107,9 +134,13 @@ finishes the whole job.
 
 The official Agentware 2026 Trap Pack (CC-BY-4.0) is vendored under
 `tests/trap-pack/upstream/` — the same 20 hostile inputs the judges run.
-Results go in `tests/trap-pack/RESULTS.md` (first run: build block H26–H34).
-`EXPECTED.md` is the answer key: the agent's code never reads it, and it is
-only consulted by a human after a run.
+Run #1 is done: `tests/trap-pack/RESULTS.md` (auto-generated from the
+run's audit trace, never hand-edited) and the honest comparison in
+`tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial, 1 fail;
+the failures are listed there as the next fix list. `EXPECTED.md` is
+the answer key: the agent's code never reads it, and it was only
+consulted after run #1 was committed. Reproduce with
+`python3 -m librarysentry trap-runner`.
 
 ## Cost of a test run
 
@@ -125,8 +156,9 @@ src/librarysentry/   trace, killswitch (+watchdog), config, orchestrator,
                      firewall, policy, monitor, fetch, watchers, store,
                      archive, deadlines (intent-scored), brief,
                      relevance (BM25 topics), keenable (discovery),
-                     agent/ (autonomy loop + goals)
-tests/               unit tests + trap-pack/
+                     scenarios (chaos server + 5-cycle proof),
+                     quickstart, traprunner, agent/ (autonomy loop + goals)
+tests/               unit + chaos + scenario tests, trap-pack/
 traces/              real run logs (append-only JSONL)
 data/samples/        offline demo sources
 library/             archived notes + daily brief (written by runs)

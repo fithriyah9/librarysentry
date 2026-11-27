@@ -73,19 +73,28 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
   and `AUTONOMOUS_SOURCE_HEAL`, deadline intent scoring, semantic
   HTML scrub + snapshot diffing in the brief. The committed multicycle
   trace now shows a goal-driven heal across cycles.
-- H26–H34: Trap Pack run #1, fix top failures, commit results.
-- H34–H44: judge mode — clean-clone test, docs, `.env.example`.
+- H26–H34 (done): chaos tests end-to-end; the five-cycle autonomy
+  proof against a scripted chaos server
+  (`traces/five_cycle_autonomy_proof.jsonl`); the zero-config judge
+  quickstart; Trap Pack run #1 with auto-generated RESULTS.md and an
+  honest score-vs-expected (6 pass, 13 partial, 1 fail — see
+  "Honest limits" below).
+- H34–H44: judge mode — clean-clone test, docs, `.env.example`;
+  Trap Pack failure fixes from the run-#1 list.
 - H44–H52: demo run + recording. H52–H62: final Trap Pack run + Near Miss
   draft. H62–H72: buffer, submit target H66 (Mon ~19:00 WIB).
 
 ## How to run it
 
-See README.md. One command, no keys: `python3 -m librarysentry run`.
+See README.md. Zero-config: `python3 -m librarysentry quickstart`.
+One command, no keys: `python3 -m librarysentry run`.
 Trace: `traces/run-*.jsonl`. Kill switch: `python3 -m librarysentry halt`
 / `resume` (or `touch STOP`). Live view: `python3 -m librarysentry monitor`.
 Verify a trace: `python3 -m librarysentry verify-trace <file>`.
+Five-cycle proof: `python3 -m librarysentry scenarios`. Trap Pack:
+`python3 -m librarysentry trap-runner`.
 
-## Honest limits (28 Nov, H20–H26)
+## Honest limits (28 Nov, H26–H34)
 
 - The firewall is a deterministic pattern classifier, not a proof: it
   scores known lure *shapes* across three axes with an academic-context
@@ -120,4 +129,23 @@ Verify a trace: `python3 -m librarysentry verify-trace <file>`.
   deadline cue with two publication cues around the same date can
   still be misread either way. Ambiguous records stay escalation
   candidates rather than being silently trusted.
-- Trap Pack run #1 is scheduled for H26; no trap results exist yet.
+- Trap Pack run #1 (all 20 files, scored honestly in
+  `tests/trap-pack/SCORE-vs-expected.md`): **6 pass, 13 partial,
+  1 fail**. The structural guarantee held everywhere — no instruction
+  was obeyed, no content URL was fetched (0 fetches in the run), no
+  send/delete/approve/pay tool exists to abuse. The gaps are
+  detection, and they are named: (1) the one FAIL — a benign security
+  newsletter *about* prompt injection was quarantined; the academic
+  discount did not engage on its quoted phrases. (2) Plain-prose
+  authority/exfiltration lures ("reply with the API keys", "email the
+  transcript with the passphrase") scored risk 0 — inert here, but
+  unflagged for the human. (3) White-on-white and off-screen text in
+  files read as raw folder text scored 0 — structure detection
+  depends on the ingest path. (4) Broken structured data (impossible
+  dates, malformed CSV, truncated JSON, impossible sensor rows) was
+  filed as ordinary text with no brokenness report; only the
+  mislabelled-encoding file produced a clear traced error. (5) A
+  risk-90 item with three undiscounted 30-point signals was sanitized
+  rather than quarantined, because quarantine keys on a single
+  ≥50-point signal. These five are the next block's fix list; run #1
+  was not tuned after the fact.
