@@ -31,6 +31,17 @@ it is told to check. The loop is the agent around it:
   are complementary (the probe sees a dead network before any fetch is
   spent, the ratio rule sees one that dies mid-cycle or resolves DNS
   while connections fail).
+- **GOALS (H20-H26)** — REFLECT also re-derives the loop's own work
+  queue from the cycle's receipts: a source that 404s (or loses its
+  deadline section) becomes a RECOVERY_GOAL, an urgent deadline that
+  lacks details an ENRICHMENT_GOAL, a topic with thin coverage, an
+  imminent target deadline or a dead citation a GAP_GOAL. The next
+  cycle's PLAN pays for up to two open goals out of the same fetch
+  budget (traced as ``goal_allocation``); goals are worked through the
+  Keenable adapter between PLAN and ACT — candidates verified by
+  token-overlap similarity, a verified recovery traced as
+  ``AUTONOMOUS_SOURCE_HEAL`` — and everything they bring in enters
+  ACT's pipeline as ordinary (untrusted, firewalled) items.
 
 Cycles repeat ``--cycles N`` times, ``--interval S`` seconds apart; the
 kill switch is honoured before every cycle and during the wait. The

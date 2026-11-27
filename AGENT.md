@@ -21,7 +21,11 @@ the content it reads.
   it, the deterministic core finishes the whole job.
 - **Tools the agent uses:** feed parsing (stdlib `xml`), HTTP fetch with
   timeout + retry/backoff, SQLite dedupe, Markdown file writer, deadline
-  extractor (deterministic date patterns). Nothing else.
+  extractor (deterministic date patterns + intent cues), a stdlib BM25
+  topic scorer, and — only for the loop's self-assigned goals — the
+  Keenable search adapter (budgeted per cycle; deterministic cassette
+  replay with a transparent `SANDBOX_FIXTURE_MODE` label when no API key
+  is set). Nothing else.
 
 ## Architecture
 
@@ -63,8 +67,12 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
   kill-switch watchdog (in-flight fetch close, halt latency in the
   audit trail), SSRF hardening (is_global + unwrapping + obfuscated
   literals), REFLECT outage ratio rule.
-- H20–H26: chaos tests (broken feeds, timeouts, conflicting instructions,
-  mass duplicates), clean-stop behaviour.
+- H20–H26 (done): the agency upgrade — BM25 topic relevance steering
+  PLAN/REFLECT, self-healing goals (RECOVERY / ENRICHMENT / GAP)
+  worked through the Keenable adapter with token-overlap verification
+  and `AUTONOMOUS_SOURCE_HEAL`, deadline intent scoring, semantic
+  HTML scrub + snapshot diffing in the brief. The committed multicycle
+  trace now shows a goal-driven heal across cycles.
 - H26–H34: Trap Pack run #1, fix top failures, commit results.
 - H34–H44: judge mode — clean-clone test, docs, `.env.example`.
 - H44–H52: demo run + recording. H52–H62: final Trap Pack run + Near Miss
@@ -77,7 +85,7 @@ Trace: `traces/run-*.jsonl`. Kill switch: `python3 -m librarysentry halt`
 / `resume` (or `touch STOP`). Live view: `python3 -m librarysentry monitor`.
 Verify a trace: `python3 -m librarysentry verify-trace <file>`.
 
-## Honest limits (28 Nov, H14–H20)
+## Honest limits (28 Nov, H20–H26)
 
 - The firewall is a deterministic pattern classifier, not a proof: it
   scores known lure *shapes* across three axes with an academic-context
@@ -88,4 +96,28 @@ Verify a trace: `python3 -m librarysentry verify-trace <file>`.
   the DNS-rebinding window is documented precisely in SAFETY.md.
 - A `connect()` already blocked in the OS when a halt lands is bounded
   by the 10 s fetch timeout, not recalled instantly (SAFETY.md).
+- The Keenable adapter's LIVE path could not be exercised in the build
+  environment (no API key exists here): its request/response parsing is
+  pinned by a fake-opener unit test, and everything the traces and demo
+  actually run is the deterministic fixture mode, labelled
+  `[KEENABLE: SANDBOX_FIXTURE_MODE]` on every surface. Live candidates
+  are fetched through the guarded fetch layer, so a result on a host
+  that is not on the config allowlist is refused and skipped — healing
+  a source onto a brand-new host requires the operator to allowlist
+  that host in config first.
+- Source healing verifies a candidate by token-overlap containment
+  (≥0.25 of the expected term set: source name + topic terms + what
+  the source used to publish). It is a deterministic heuristic, not a
+  proof of identity — the similarity number is traced for every
+  candidate, accepted or not.
+- The BM25 corpus statistics cover items the agent has recorded;
+  scores in a brand-new library are computed against a still-small
+  corpus and stabilize as the library grows. Items recorded before
+  the relevance engine existed carry no stored topic scores until
+  they next change and are re-scored, so early briefs understate
+  topic coverage rather than overstate it.
+- The deadline intent scorer is cue-based: a page that mixes one
+  deadline cue with two publication cues around the same date can
+  still be misread either way. Ambiguous records stay escalation
+  candidates rather than being silently trusted.
 - Trap Pack run #1 is scheduled for H26; no trap results exist yet.

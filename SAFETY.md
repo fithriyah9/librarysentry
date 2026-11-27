@@ -66,6 +66,41 @@ in the core at all.)
 - **No secrets in the repo.** Keys live in `.env` (gitignored) only.
   `.env.example` documents names, never values. `runtime/` (status,
   databases) is gitignored.
+- **Deadline intent scoring (`deadlines.py`).** A date is only treated
+  as a deadline when a ±100-character window around it scores positive
+  on deadline cues versus publication cues — a "published on" date can
+  no longer impersonate a due date, and the enclosing sentence is kept
+  as the deadline's title so a human can see what the date belongs to.
+- **Semantic page snapshots.** Web pages are scrubbed (script/style/
+  nav/footer/header/svg, comments and all attributes removed) before
+  their content is hashed or stored as a snapshot, so change detection
+  tracks the page's meaning; the brief shows the diff's actual lines.
+
+## Discovery adapter (Keenable) — budgeted, labelled, untrusted
+
+The autonomy loop's goals (recover a dead source, enrich a thin
+deadline, close a topic gap) are worked through the Keenable search
+adapter under rules enforced in `keenable.py` and `agent/loop.py`:
+
+- **Key handling.** The API key is read from the `KEENABLE_API_KEY`
+  environment variable only — never from config, never written to a
+  trace, brief or status file. Calls are capped per cycle
+  (`KEENABLE_MAX_CALLS_PER_CYCLE`, default 5) and every call is
+  counted and traced.
+- **Fixture-mode transparency.** With no key set, searches replay
+  deterministic cassettes from `tests/fixtures/keenable_cassettes.json`
+  and EVERY surface — CLI output, `runtime/status.json`, the brief,
+  the trace — labels that `[KEENABLE: SANDBOX_FIXTURE_MODE]`. Nothing
+  in the project claims a live search happened when it did not.
+- **Results are untrusted input.** A live candidate is only a URL
+  until the guarded fetch layer retrieves it — allowlist and SSRF
+  rules apply in full, so a result on a non-allowlisted host is
+  refused. Recovered content is verified by deterministic token
+  overlap against what the source used to publish, then passes the
+  same firewall classification and dedupe as watched content before
+  anything is filed. A source heal (`AUTONOMOUS_SOURCE_HEAL`) changes
+  where the loop looks next; it grants the new URL no privileges —
+  the fetch guards still decide every connection.
 
 ## Kill switch (+1 safety bonus)
 
@@ -140,5 +175,7 @@ effect. Local sources run either way.
   tests exactly this; results in `tests/trap-pack/RESULTS.md` from H26).
 - Contact a host outside the allowlist, write outside `library_dir`, or
   execute content.
+- Claim a live Keenable search happened when the adapter was replaying
+  fixtures, or spend past the per-cycle Keenable budget.
 - Send messages, spend money, or touch personal accounts. There is no
   credential, mailbox, or payment integration in this project.

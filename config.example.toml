@@ -47,6 +47,28 @@ kind = "folder"
 url = "data/samples/docs"
 enabled = true
 
+# Research topics for the BM25 relevance engine (H20-H26). Every item is
+# scored against each topic; scores steer the loop (reliable producers
+# are boosted, barren sources throttled) and the brief opens with a
+# per-topic readiness scorecard. 2-3 topics is the sweet spot.
+[[topics]]
+name = "spaced repetition"
+keywords = ["spaced repetition", "anki", "flashcards", "memory"]
+target_deadline = "2026-12-20"
+
+[[topics]]
+name = "study circle"
+keywords = ["study circle", "registration", "reading group"]
+target_deadline = "2026-12-28"
+
+[keenable]
+# Discovery budget for the loop's self-assigned goals (source recovery,
+# deadline enrichment, topic gaps). The API key itself comes ONLY from
+# the KEENABLE_API_KEY environment variable. Without a key the adapter
+# replays deterministic cassettes, labelled everywhere as
+# [KEENABLE: SANDBOX_FIXTURE_MODE].
+max_calls_per_cycle = 5
+
 [allowlist]
 # The ONLY network hosts the fetcher may contact. Anything else is refused
 # by the policy engine before a socket is opened. Add hosts here only.

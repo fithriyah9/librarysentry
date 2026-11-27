@@ -10,7 +10,7 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
-## Status (build block H14–H20, 28 Nov 2026)
+## Status (build block H20–H26, 28 Nov 2026)
 
 Built so far, all in the 72-hour window, all committed here:
 
@@ -31,10 +31,25 @@ Built so far, all in the 72-hour window, all committed here:
   confirmation-gated by a declarative rule table, in code
 - **Live monitoring** (`monitor.py`): `runtime/status.json` updated
   atomically at every phase change + `librarysentry monitor` CLI
-- 118 unit tests, all offline (`tests/`)
+- **Topic relevance engine** (`relevance.py`): stdlib BM25 scores every
+  item against the configured research topics; topic yield steers the
+  loop (boost for reliable producers, throttle after 5 barren yields)
+- **Self-healing goals**: REFLECT emits typed goals (recover a dead
+  source, enrich a thin urgent deadline, close a topic gap); PLAN pays
+  for them out of the same fetch budget; the **Keenable adapter**
+  (`keenable.py`) searches, candidates are verified by token overlap,
+  and survivors enter the same firewall/dedupe pipeline — a healed
+  source is traced as `AUTONOMOUS_SOURCE_HEAL`. Without a
+  `KEENABLE_API_KEY` the adapter replays cassettes, labelled
+  `[KEENABLE: SANDBOX_FIXTURE_MODE]` on every surface
+- **Deadline intent scoring**: a date becomes a deadline only when its
+  ±100-char window scores positive (deadline cues vs publication cues)
+- **Semantic page diff**: web pages are scrubbed to their meaningful
+  text before hashing; the brief shows the actual delta lines
+- 147 unit tests, all offline (`tests/`)
 
-Still to come: chaos tests (H20–H26), Trap Pack run #1 (H26–H34),
-judge-mode polish (H34–H44), demo video (H44–H52).
+Still to come: Trap Pack run #1 (H26–H34), judge-mode polish (H34–H44),
+demo video (H44–H52).
 
 ## Quick start (under 15 minutes, no accounts, no keys)
 
@@ -108,7 +123,9 @@ README.md  AGENT.md  SAFETY.md  .env.example  .agentware.toml  LICENSE
 config.example.toml
 src/librarysentry/   trace, killswitch (+watchdog), config, orchestrator,
                      firewall, policy, monitor, fetch, watchers, store,
-                     archive, deadlines, brief, agent/ (autonomy loop)
+                     archive, deadlines (intent-scored), brief,
+                     relevance (BM25 topics), keenable (discovery),
+                     agent/ (autonomy loop + goals)
 tests/               unit tests + trap-pack/
 traces/              real run logs (append-only JSONL)
 data/samples/        offline demo sources

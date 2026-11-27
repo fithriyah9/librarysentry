@@ -32,6 +32,14 @@ Decision precedence (first match wins):
 Over-budget fetch candidates become ``defer_budget`` with code
 ``CYCLE_BUDGET_EXHAUSTED``.
 
+Topic yield (H20-H26) modifies the result: a source whose REFLECT
+recorded it as a reliable topic producer (best BM25 score at or above
+the relevance threshold) gets +25 priority on fetch decisions, with
+HIGH_TOPIC_YIELD_BM25 named in the reason; a source throttled after 5
+consecutive zero-relevance yields has its routine checks halved, with
+LOW_TOPIC_YIELD_DEMOTION named. Both are inert when no topics are
+configured — yields are simply never recorded.
+
 REFLECT folds outcomes back: success restores health (+0.1), failure
 costs 0.15 and grows the streak toward the circuit threshold (5);
 empty polls widen the AIMD interval ×1.5 (cap 21600s), novel items
