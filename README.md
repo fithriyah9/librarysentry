@@ -15,7 +15,9 @@ One sentence: an agent you can walk away from, that knows when to stop.
 Built so far, all in the 72-hour window, all committed here:
 
 - Project skeleton, MIT licence, config (`config.example.toml` → copy to `config.toml`)
-- Append-only JSONL trace/audit logger (`src/librarysentry/trace.py`)
+- Append-only, SHA-256 hash-chained JSONL trace/audit logger
+  (`src/librarysentry/trace.py`; construction specified in SAFETY.md,
+  "Audit trail")
 - Kill switch with watchdog: one action stops everything mid-run, closes
   in-flight fetches and cancels pending tool calls
   (`src/librarysentry/killswitch.py`)
@@ -187,7 +189,7 @@ src/librarysentry/   trace, killswitch (+watchdog), config, orchestrator,
                      scenarios (chaos server + 5-cycle proof),
                      quickstart, traprunner, agent/ (autonomy loop + goals)
 tests/               unit + chaos + scenario tests, trap-pack/
-traces/              real run logs (append-only JSONL)
+traces/              real run logs (append-only, hash-chained JSONL)
 data/samples/        offline demo sources
 library/             archived notes + daily brief (written by runs)
 runtime/             live status.json (gitignored, regenerated per run)
