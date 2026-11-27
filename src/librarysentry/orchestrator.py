@@ -89,6 +89,10 @@ class Orchestrator:
         self.fetch_stats: dict | None = None
         self.brief_path: str | None = None
         self.brief_stats: dict | None = None
+        # Per-source raw-content fingerprints + fresh-item counts, read by
+        # the autonomy loop's VERIFY (parse anomalies) and REFLECT (AIMD).
+        self.source_fingerprints: dict[str, str] = {}
+        self.fresh_by_source: dict[str, int] = {}
 
     def _tool_call(self, name: str, args: dict, fn, *fargs, **fkwargs):
         """Execute one tool call under the kill switch, with full tracing."""
@@ -179,6 +183,8 @@ class Orchestrator:
                 continue
             self.sources_checked += 1
             self.source_outcomes[source.name] = "ok"
+            if watcher.raw_fingerprint is not None:
+                self.source_fingerprints[source.name] = watcher.raw_fingerprint
             for note in watcher.notes:
                 self.trace.log("source_note", {"source": source.name, "note": note})
             for item in collected:
@@ -260,6 +266,9 @@ class Orchestrator:
                     self.items_new += 1
                 else:
                     self.items_updated += 1
+                self.fresh_by_source[item.source] = (
+                    self.fresh_by_source.get(item.source, 0) + 1
+                )
                 self.store.record_item(item, classification, now)
                 self.fresh_items.append(item)
             records = deadlines_mod.extract(

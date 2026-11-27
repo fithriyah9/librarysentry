@@ -291,6 +291,11 @@ class BaseWatcher:
         self.cfg = cfg
         self.fetcher = fetcher
         self.notes: list[str] = []  # non-fatal observations, traced by the caller
+        # sha256 of the raw payload this watcher read (feed bytes, page
+        # bytes, folder listing) — set by collect(). VERIFY compares it
+        # across cycles: changed raw + zero parsed items + a historically
+        # chatty source = parse anomaly, not a quiet success.
+        self.raw_fingerprint: str | None = None
 
     def collect(self) -> list[Item]:
         raise NotImplementedError
@@ -330,6 +335,7 @@ class RSSWatcher(BaseWatcher):
             if not path.is_file():
                 raise WatchError(f"feed file not found: {path}")
             data, truncated = read_capped_file(path)
+        self.raw_fingerprint = hashlib.sha256(data).hexdigest()
         return [
             self._make_item(raw, link=raw["link"] or url, truncated=truncated)
             for raw in parse_feed(data)
@@ -343,6 +349,7 @@ class WebWatcher(BaseWatcher):
         if self.fetcher is None:
             raise WatchError("web source requires a fetcher")
         result = self.fetcher.fetch(self.source.url)
+        self.raw_fingerprint = hashlib.sha256(result.body).hexdigest()
         html = _decode(result.body, result.content_type)
         title = html_title(html) or self.source.url
         raw = {
@@ -370,9 +377,14 @@ class FolderWatcher(BaseWatcher):
         if not base.is_dir():
             raise WatchError(f"watch folder not found: {base}")
         items: list[Item] = []
+        listing = hashlib.sha256()
         for path in sorted(base.rglob("*")):
             if not path.is_file():
                 continue
+            stat = path.stat()
+            listing.update(
+                f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}\n".encode("utf-8")
+            )
             if path.suffix.lower() not in TEXT_SUFFIXES:
                 self.notes.append(f"skipped non-text file: {path.name}")
                 continue
@@ -407,6 +419,7 @@ class FolderWatcher(BaseWatcher):
                     },
                 )
             )
+        self.raw_fingerprint = listing.hexdigest()
         return items
 
 

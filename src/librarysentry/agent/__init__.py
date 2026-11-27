@@ -5,13 +5,22 @@
 """
 
 from .loop import AutonomyLoop, run_cycles
-from .planner import Decision, PlannerConfig, plan_source, reflect_outcome
+from .planner import (
+    Decision,
+    PlanInput,
+    PlannerConfig,
+    plan_cycle,
+    plan_source,
+    reflect_outcome,
+)
 
 __all__ = [
     "AutonomyLoop",
     "run_cycles",
     "Decision",
+    "PlanInput",
     "PlannerConfig",
+    "plan_cycle",
     "plan_source",
     "reflect_outcome",
 ]

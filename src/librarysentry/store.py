@@ -69,6 +69,17 @@ CREATE TABLE IF NOT EXISTS source_state (
     last_error TEXT,
     next_check_at TEXT,
     circuit_open_until TEXT,
+    circuit_state TEXT NOT NULL DEFAULT 'CLOSED',
+    circuit_trips INTEGER NOT NULL DEFAULT 0,
+    base_interval_s REAL NOT NULL DEFAULT 1800,
+    current_interval_s REAL NOT NULL DEFAULT 1800,
+    consecutive_empty INTEGER NOT NULL DEFAULT 0,
+    nearest_deadline_at TEXT,
+    pending_escalations INTEGER NOT NULL DEFAULT 0,
+    escalation_attempts INTEGER NOT NULL DEFAULT 0,
+    escalation_cooldown_until TEXT,
+    content_fingerprint TEXT,
+    ewma_items_seen REAL NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS meta (
@@ -88,7 +99,17 @@ def _iso(moment: datetime) -> str:
 
 @dataclass
 class SourceState:
-    """One source's autonomy memory. Defaults = never checked, healthy."""
+    """One source's autonomy memory. Defaults = never checked, healthy.
+
+    Beyond health/failures, the planner's adaptive memory lives here:
+    AIMD cadence (``base_interval_s`` / ``current_interval_s`` /
+    ``consecutive_empty``), the circuit-breaker state machine
+    (``circuit_state`` CLOSED/OPEN/HALF_OPEN + ``circuit_trips``),
+    item-targeted escalation bookkeeping (``pending_escalations`` /
+    ``escalation_attempts`` / ``escalation_cooldown_until``), the
+    materialized nearest deadline, and the content fingerprint + EWMA of
+    items seen that VERIFY uses to spot silent parse anomalies.
+    """
 
     source: str
     health: float = 1.0
@@ -100,6 +121,17 @@ class SourceState:
     last_error: str | None = None
     next_check_at: str | None = None
     circuit_open_until: str | None = None
+    circuit_state: str = "CLOSED"
+    circuit_trips: int = 0
+    base_interval_s: float = 1800.0
+    current_interval_s: float = 1800.0
+    consecutive_empty: int = 0
+    nearest_deadline_at: str | None = None
+    pending_escalations: int = 0
+    escalation_attempts: int = 0
+    escalation_cooldown_until: str | None = None
+    content_fingerprint: str | None = None
+    ewma_items_seen: float = 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -113,6 +145,17 @@ class SourceState:
             "last_error": self.last_error,
             "next_check_at": self.next_check_at,
             "circuit_open_until": self.circuit_open_until,
+            "circuit_state": self.circuit_state,
+            "circuit_trips": self.circuit_trips,
+            "base_interval_s": self.base_interval_s,
+            "current_interval_s": self.current_interval_s,
+            "consecutive_empty": self.consecutive_empty,
+            "nearest_deadline_at": self.nearest_deadline_at,
+            "pending_escalations": self.pending_escalations,
+            "escalation_attempts": self.escalation_attempts,
+            "escalation_cooldown_until": self.escalation_cooldown_until,
+            "content_fingerprint": self.content_fingerprint,
+            "ewma_items_seen": round(self.ewma_items_seen, 3),
         }
 
 
@@ -124,7 +167,34 @@ class Store:
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Add planner-v2 columns to a source_state table created by an
+        earlier block (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+        existing = {
+            row["name"]
+            for row in self.conn.execute("PRAGMA table_info(source_state)")
+        }
+        additions = {
+            "circuit_state": "TEXT NOT NULL DEFAULT 'CLOSED'",
+            "circuit_trips": "INTEGER NOT NULL DEFAULT 0",
+            "base_interval_s": "REAL NOT NULL DEFAULT 1800",
+            "current_interval_s": "REAL NOT NULL DEFAULT 1800",
+            "consecutive_empty": "INTEGER NOT NULL DEFAULT 0",
+            "nearest_deadline_at": "TEXT",
+            "pending_escalations": "INTEGER NOT NULL DEFAULT 0",
+            "escalation_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "escalation_cooldown_until": "TEXT",
+            "content_fingerprint": "TEXT",
+            "ewma_items_seen": "REAL NOT NULL DEFAULT 0",
+        }
+        for column, ddl in additions.items():
+            if column not in existing:
+                self.conn.execute(
+                    f"ALTER TABLE source_state ADD COLUMN {column} {ddl}"
+                )
 
     def close(self) -> None:
         self.conn.close()
@@ -274,6 +344,25 @@ class Store:
         nearest = _date.fromisoformat(row["nearest"])
         return float((nearest - today).days)
 
+    def nearest_deadline_iso(self, source: str) -> str | None:
+        """The source's nearest dated deadline as an ISO date, or None.
+        REFLECT materializes this onto source_state."""
+        row = self.conn.execute(
+            "SELECT MIN(due_date) AS nearest FROM deadlines"
+            " WHERE source = ? AND due_date IS NOT NULL",
+            (source,),
+        ).fetchone()
+        return row["nearest"] if row else None
+
+    def pending_escalation_count(self, source: str) -> int:
+        """Ambiguous deadlines of this source not yet escalated."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM deadlines"
+            " WHERE source = ? AND ambiguous = 1 AND escalated = 0",
+            (source,),
+        ).fetchone()
+        return row["n"]
+
     def has_pending_escalation(self, source: str) -> bool:
         """True while the source has an ambiguous deadline the planner has
         not escalated yet."""
@@ -313,8 +402,12 @@ class Store:
         self.conn.execute(
             "INSERT INTO source_state (source, health, consecutive_failures,"
             " total_checks, total_failures, last_check_at, last_outcome,"
-            " last_error, next_check_at, circuit_open_until, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+            " last_error, next_check_at, circuit_open_until, circuit_state,"
+            " circuit_trips, base_interval_s, current_interval_s,"
+            " consecutive_empty, nearest_deadline_at, pending_escalations,"
+            " escalation_attempts, escalation_cooldown_until,"
+            " content_fingerprint, ewma_items_seen, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(source) DO UPDATE SET health = excluded.health,"
             " consecutive_failures = excluded.consecutive_failures,"
             " total_checks = excluded.total_checks,"
@@ -324,12 +417,28 @@ class Store:
             " last_error = excluded.last_error,"
             " next_check_at = excluded.next_check_at,"
             " circuit_open_until = excluded.circuit_open_until,"
+            " circuit_state = excluded.circuit_state,"
+            " circuit_trips = excluded.circuit_trips,"
+            " base_interval_s = excluded.base_interval_s,"
+            " current_interval_s = excluded.current_interval_s,"
+            " consecutive_empty = excluded.consecutive_empty,"
+            " nearest_deadline_at = excluded.nearest_deadline_at,"
+            " pending_escalations = excluded.pending_escalations,"
+            " escalation_attempts = excluded.escalation_attempts,"
+            " escalation_cooldown_until = excluded.escalation_cooldown_until,"
+            " content_fingerprint = excluded.content_fingerprint,"
+            " ewma_items_seen = excluded.ewma_items_seen,"
             " updated_at = excluded.updated_at",
             (
                 state.source, state.health, state.consecutive_failures,
                 state.total_checks, state.total_failures, state.last_check_at,
                 state.last_outcome, state.last_error, state.next_check_at,
-                state.circuit_open_until, stamp,
+                state.circuit_open_until, state.circuit_state,
+                state.circuit_trips, state.base_interval_s,
+                state.current_interval_s, state.consecutive_empty,
+                state.nearest_deadline_at, state.pending_escalations,
+                state.escalation_attempts, state.escalation_cooldown_until,
+                state.content_fingerprint, state.ewma_items_seen, stamp,
             ),
         )
         self.conn.commit()

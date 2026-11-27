@@ -1,35 +1,50 @@
 """The planner: PLAN and REFLECT of the autonomy loop, as pure functions.
 
-PLAN decides, per source, what the next cycle does — and *why*. Every
-decision is a function of the source's stored state (health, consecutive
-failures, backoff / circuit-breaker timestamps) plus what the library
-knows about its deadlines (nearest dated deadline, ambiguous deadlines
-awaiting escalation). The loop traces every decision with its reason, so
-the autonomy is auditable, not asserted.
+PLAN decides, per source, what the next cycle does — and *why* — and
+ranks the fetching decisions against a hard cycle budget
+(``max_fetches_per_cycle``). PLAN never mutates state; every mutation
+happens in REFLECT, so a cycle's decisions are reproducible from the
+previous cycle's REFLECT output + now + network status.
 
 Decision precedence (first match wins):
 
-1. **skip_circuit_open** — the circuit breaker tripped after repeated
-   failures and its cooldown has not elapsed. (Once it has, the source
-   gets one trial check: ``check`` with a circuit reason.)
-2. **escalate** — an ambiguous deadline from this source has not been
-   escalated yet. Escalation overrides backoff: the agent re-checks the
-   source now and runs the deep extraction pass over its items.
-3. **skip_backoff** — the source failed recently and its exponential
-   backoff has not elapsed.
-4. **check_priority** — a dated deadline from this source is inside the
-   priority window (default 7 days, overdue counts double).
-5. **check** — the ordinary case.
+1. **Circuit breaker** — OPEN with cooldown running: ``skip_circuit_open``.
+   OPEN with cooldown elapsed: ``probe`` (priority 20 + health).
+   HALF_OPEN: a verification ``check`` (25 + health); one verified
+   success closes the circuit, any failure re-opens it.
+2. **Outage isolation** — remote source while the host network is down:
+   ``skip_backoff`` with code ``NET_OFFLINE_DEFER`` and NO failure
+   penalty in REFLECT. Local sources are unaffected.
+3. **Escalation** — ambiguous deadlines pending, attempts left, cooldown
+   elapsed: ``escalate`` (80, +20 if a deadline is near, + health).
+   Escalations are item-targeted and bounded (max attempts, cooldown);
+   an escalation fetch error is recorded on the item only, never on the
+   parent source's failure streak.
+4. **Failure backoff** — ``skip_backoff`` until the exponential backoff
+   (300s × 2^n, cap 3600s) elapses. A routine not-due source is NOT a
+   backoff: see 6.
+5. **Deadline boost** — a dated deadline inside the 48h window (1h past
+   grace): ``check_priority`` at 100 + urgency + health.
+6. **Schedule** — due per the source's AIMD interval: ``check``
+   (30 healthy / 15 previously failed, + staleness ≤ 20, + health);
+   not due: ``wait_schedule`` — a normal wait, never a failure.
 
-REFLECT (:func:`reflect_outcome`) rewrites the state from what ACT
-actually did: success resets the failure streak and restores health;
-failure halves health, grows the streak, and schedules the next check
-with exponential backoff — tripping the circuit breaker at the threshold.
+Over-budget fetch candidates become ``defer_budget`` with code
+``CYCLE_BUDGET_EXHAUSTED``.
+
+REFLECT folds outcomes back: success restores health (+0.1), failure
+costs 0.15 and grows the streak toward the circuit threshold (5);
+empty polls widen the AIMD interval ×1.5 (cap 21600s), novel items
+reset it to base, and a near deadline clamps it to 300s. A VERIFY
+``parse_anomaly`` outcome (content fingerprint changed, zero items
+parsed, historically chatty source) costs health like a failure but
+never touches the failure streak — the source answered; its format
+moved.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from ..store import SourceState
@@ -39,29 +54,57 @@ from ..store import SourceState
 class PlannerConfig:
     backoff_base_seconds: float = 300.0
     backoff_cap_seconds: float = 3600.0
-    circuit_failure_threshold: int = 3
-    circuit_cooldown_seconds: float = 900.0
-    priority_window_days: float = 7.0
+    circuit_failure_threshold: int = 5
+    circuit_cooldown_seconds: float = 14400.0  # base; doubles per trip
+    circuit_cooldown_cap_seconds: float = 86400.0
+    deadline_window_seconds: float = 172800.0  # 48h
+    deadline_grace_past_seconds: float = 3600.0  # 1h
+    boost_interval_seconds: float = 300.0
+    base_interval_seconds: float = 1800.0
+    max_interval_seconds: float = 21600.0
+    escalation_max_attempts: int = 2
+    escalation_cooldown_seconds: float = 900.0
+    offline_retry_seconds: float = 300.0
+    max_fetches_per_cycle: int = 8
+    health_failure_delta: float = 0.15
+    health_success_delta: float = 0.1
 
 
 @dataclass
 class Decision:
     source: str
-    action: str  # check | check_priority | escalate | skip_backoff | skip_circuit_open
+    action: str  # check | check_priority | escalate | probe |
+    #              skip_backoff | skip_circuit_open | wait_schedule | defer_budget
     reason: str
+    priority: float = 0.0
+    code: str | None = None
     escalated: bool = False
 
     @property
     def should_check(self) -> bool:
-        return self.action in ("check", "check_priority", "escalate")
+        return self.action in ("check", "check_priority", "escalate", "probe")
 
     def as_dict(self) -> dict:
         return {
             "source": self.source,
             "action": self.action,
             "reason": self.reason,
+            "priority": round(self.priority, 2),
+            "code": self.code,
             "escalated": self.escalated,
         }
+
+
+@dataclass
+class PlanInput:
+    """Everything PLAN may look at for one source. Read-only."""
+
+    source: str
+    state: SourceState
+    nearest_deadline_days: float | None
+    pending_escalations: int
+    network_ok: bool = True
+    is_remote: bool = False
 
 
 def _parse(stamp: str | None) -> datetime | None:
@@ -74,72 +117,180 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def plan_source(
-    source: str,
-    state: SourceState,
-    now: datetime,
-    nearest_deadline_days: float | None,
-    pending_escalation: bool,
-    cfg: PlannerConfig | None = None,
-) -> Decision:
+def _deadline_near(hours_until: float | None, cfg: PlannerConfig) -> bool:
+    if hours_until is None:
+        return False
+    return (
+        -cfg.deadline_grace_past_seconds / 3600.0
+        <= hours_until
+        <= cfg.deadline_window_seconds / 3600.0
+    )
+
+
+def plan_source(inp: PlanInput, now: datetime,
+                cfg: PlannerConfig | None = None) -> Decision:
     """PLAN for one source. Pure: same inputs, same decision."""
     cfg = cfg or PlannerConfig()
+    state = inp.state
+    source = inp.source
+    hours_until = (
+        None if inp.nearest_deadline_days is None
+        else inp.nearest_deadline_days * 24.0
+    )
+    near = _deadline_near(hours_until, cfg)
 
-    circuit_until = _parse(state.circuit_open_until)
-    if circuit_until is not None:
-        if now < circuit_until:
+    # 1. Circuit breaker state machine (OPEN + cooldown running is a
+    # hard skip; the probe decision comes after the outage check so a
+    # probe is never burned on a dead network).
+    if state.circuit_state == "OPEN":
+        until = _parse(state.circuit_open_until)
+        if until is not None and now < until:
             return Decision(
-                source,
-                "skip_circuit_open",
-                f"circuit open after {state.consecutive_failures} consecutive"
-                f" failures; cooldown until {_iso(circuit_until)}",
+                source, "skip_circuit_open",
+                f"circuit OPEN after {state.consecutive_failures} consecutive"
+                f" failures (trip #{state.circuit_trips}); cooldown until"
+                f" {_iso(until)}",
+                code="CIRCUIT_OPEN",
             )
+
+    # 2. Outage isolation: remote sources defer without penalty.
+    if inp.is_remote and not inp.network_ok:
         return Decision(
-            source,
-            "check",
-            "circuit cooldown elapsed — one trial check (half-open)",
+            source, "skip_backoff",
+            "host network down — remote source deferred without penalty;"
+            f" retry in {cfg.offline_retry_seconds:.0f}s",
+            code="NET_OFFLINE_DEFER",
         )
 
-    if pending_escalation:
+    if state.circuit_state == "OPEN":
         return Decision(
-            source,
-            "escalate",
-            "ambiguous deadline not yet escalated — re-check now with the"
+            source, "probe",
+            "circuit cooldown elapsed — HALF_OPEN probe",
+            priority=20.0 + state.health, code="HALF_OPEN_PROBE",
+        )
+    if state.circuit_state == "HALF_OPEN":
+        return Decision(
+            source, "check",
+            "HALF_OPEN — one verified success closes the circuit",
+            priority=25.0 + state.health, code="HALF_OPEN_VERIFY",
+        )
+
+    # 3. Escalation (item-targeted, bounded).
+    esc_until = _parse(state.escalation_cooldown_until)
+    if (
+        inp.pending_escalations > 0
+        and state.escalation_attempts < cfg.escalation_max_attempts
+        and (esc_until is None or now >= esc_until)
+    ):
+        priority = 80.0 + (20.0 if near else 0.0) + state.health
+        return Decision(
+            source, "escalate",
+            f"{inp.pending_escalations} ambiguous deadline(s) pending"
+            f" escalation (attempt {state.escalation_attempts + 1} of"
+            f" {cfg.escalation_max_attempts}) — re-check now with the"
             " deep extraction pass",
-            escalated=True,
+            priority=priority, code="ESCALATE_FETCH", escalated=True,
         )
 
+    # 4. Failure backoff.
     next_check = _parse(state.next_check_at)
     if next_check is not None and now < next_check and state.consecutive_failures > 0:
         remaining = int((next_check - now).total_seconds())
         return Decision(
-            source,
-            "skip_backoff",
+            source, "skip_backoff",
             f"backing off after {state.consecutive_failures} consecutive"
             f" failure(s); next check in {remaining}s",
+            code="BACKOFF",
         )
 
-    if nearest_deadline_days is not None and nearest_deadline_days <= cfg.priority_window_days:
-        if nearest_deadline_days < 0:
+    # 5. Deadline boost.
+    if near:
+        window_h = cfg.deadline_window_seconds / 3600.0
+        urgency = window_h - max(0.0, hours_until)
+        if hours_until < 0:
             reason = (
-                f"deadline {-nearest_deadline_days:.0f}d OVERDUE from this"
-                " source — priority check"
+                f"deadline {-hours_until:.0f}h OVERDUE (inside the 1h grace"
+                " counts as near) — priority boost"
             )
         else:
             reason = (
-                f"deadline in {nearest_deadline_days:.0f}d (inside the"
-                f" {cfg.priority_window_days:.0f}d priority window)"
-                " — priority check"
+                f"deadline in {hours_until:.0f}h (inside the 48h window)"
+                " — priority boost"
             )
-        return Decision(source, "check_priority", reason)
-
-    if state.total_checks == 0:
-        return Decision(source, "check", "never checked — initial check")
-    if next_check is not None and now >= next_check and state.consecutive_failures > 0:
         return Decision(
-            source, "check", "backoff elapsed — retry after failure(s)"
+            source, "check_priority", reason,
+            priority=100.0 + urgency + state.health, code="PRIORITY_BOOST",
         )
-    return Decision(source, "check", "scheduled check")
+
+    # 6. Schedule: due, or a plain wait.
+    if state.last_check_at is None:
+        return Decision(
+            source, "check", "never checked — initial check",
+            priority=30.0 + 20.0 + state.health, code="CHECK_NOW",
+        )
+    due_at = _parse(state.last_check_at) + timedelta(
+        seconds=state.current_interval_s
+    )
+    if now >= due_at:
+        base = 30.0 if state.consecutive_failures == 0 else 15.0
+        staleness = min(20.0, (now - due_at).total_seconds() / 3600.0)
+        return Decision(
+            source, "check",
+            f"due (interval {state.current_interval_s:.0f}s elapsed)",
+            priority=base + staleness + state.health, code="CHECK_NOW",
+        )
+    return Decision(
+        source, "wait_schedule",
+        f"not due until {_iso(due_at)} (AIMD interval"
+        f" {state.current_interval_s:.0f}s) — a normal wait, not a failure",
+        code="WAIT_SCHEDULE",
+    )
+
+
+def plan_cycle(inputs: list[PlanInput], now: datetime,
+               cfg: PlannerConfig | None = None) -> list[Decision]:
+    """PLAN for a whole cycle: per-source decisions + the fetch budget.
+
+    Fetch candidates are ranked by priority (ties broken by source name,
+    deterministically); anything past ``max_fetches_per_cycle`` is
+    deferred with code CYCLE_BUDGET_EXHAUSTED. Decisions are returned in
+    input order.
+    """
+    cfg = cfg or PlannerConfig()
+    decisions = [plan_source(inp, now, cfg) for inp in inputs]
+    candidates = sorted(
+        (d for d in decisions if d.should_check),
+        key=lambda d: (-d.priority, d.source),
+    )
+    overflow = {d.source for d in candidates[cfg.max_fetches_per_cycle:]}
+    result = []
+    for decision in decisions:
+        if decision.source in overflow:
+            result.append(replace(
+                decision,
+                action="defer_budget",
+                reason=(
+                    f"cycle budget exhausted ({cfg.max_fetches_per_cycle}"
+                    f" fetches); deferred {decision.action} at priority"
+                    f" {decision.priority:.1f}"
+                ),
+                code="CYCLE_BUDGET_EXHAUSTED",
+                escalated=False,
+            ))
+        else:
+            result.append(decision)
+    return result
+
+
+def _trip(state: SourceState, now: datetime, cfg: PlannerConfig) -> None:
+    state.circuit_trips += 1
+    cooldown = min(
+        cfg.circuit_cooldown_cap_seconds,
+        cfg.circuit_cooldown_seconds * (2 ** (state.circuit_trips - 1)),
+    )
+    state.circuit_state = "OPEN"
+    state.circuit_open_until = _iso(now + timedelta(seconds=cooldown))
+    state.next_check_at = state.circuit_open_until
 
 
 def reflect_outcome(
@@ -148,33 +299,85 @@ def reflect_outcome(
     now: datetime,
     error: str | None = None,
     cfg: PlannerConfig | None = None,
+    *,
+    action: str | None = None,
+    novel_items: int = 0,
+    items_seen: int = 0,
+    deadline_near: bool = False,
 ) -> SourceState:
-    """REFLECT: fold one ACT outcome into the source's state."""
+    """REFLECT: fold one ACT outcome into the source's state.
+
+    The ONLY place source state mutates. ``outcome`` is "ok", "error" or
+    "parse_anomaly" (VERIFY's verdict: the source answered but its items
+    silently vanished — health cost, no failure streak).
+    """
     cfg = cfg or PlannerConfig()
     state.total_checks += 1
     state.last_check_at = _iso(now)
     state.last_outcome = outcome
+    state.ewma_items_seen = 0.7 * state.ewma_items_seen + 0.3 * items_seen
+
+    if action == "escalate":
+        # An attempt happened regardless of its result; the cooldown is
+        # what keeps escalation from becoming a loop.
+        state.escalation_attempts += 1
+        state.escalation_cooldown_until = _iso(
+            now + timedelta(seconds=cfg.escalation_cooldown_seconds)
+        )
+
     if outcome == "ok":
-        state.consecutive_failures = 0
-        state.total_failures = state.total_failures  # unchanged, explicit
-        state.health = min(1.0, state.health + 0.1)
+        state.health = min(1.0, state.health + cfg.health_success_delta)
         state.last_error = None
-        state.next_check_at = None
-        state.circuit_open_until = None
-    else:
-        state.consecutive_failures += 1
-        state.total_failures += 1
-        state.health = max(0.05, state.health * 0.5)
-        state.last_error = error
-        if state.consecutive_failures >= cfg.circuit_failure_threshold:
-            until = now + timedelta(seconds=cfg.circuit_cooldown_seconds)
-            state.circuit_open_until = _iso(until)
-            state.next_check_at = _iso(until)
-        else:
-            backoff = min(
-                cfg.backoff_cap_seconds,
-                cfg.backoff_base_seconds * (2 ** (state.consecutive_failures - 1)),
-            )
+        if state.circuit_state == "OPEN":
+            # The probe passed; one more verified success closes it.
+            state.circuit_state = "HALF_OPEN"
             state.circuit_open_until = None
-            state.next_check_at = _iso(now + timedelta(seconds=backoff))
+            state.next_check_at = None
+        elif state.circuit_state == "HALF_OPEN":
+            state.circuit_state = "CLOSED"
+            state.circuit_trips = 0
+            state.consecutive_failures = 0
+            state.circuit_open_until = None
+            state.next_check_at = None
+        else:
+            state.consecutive_failures = 0
+            state.next_check_at = None
+            state.circuit_open_until = None
+        # AIMD cadence.
+        if novel_items > 0:
+            state.consecutive_empty = 0
+            state.current_interval_s = state.base_interval_s
+        else:
+            state.consecutive_empty += 1
+            state.current_interval_s = min(
+                cfg.max_interval_seconds, state.current_interval_s * 1.5
+            )
+        if deadline_near:
+            state.current_interval_s = min(
+                state.current_interval_s, cfg.boost_interval_seconds
+            )
+    elif outcome == "parse_anomaly":
+        state.health = max(0.0, state.health - cfg.health_failure_delta)
+        state.last_error = error or "parse anomaly"
+    else:  # error
+        state.last_error = error
+        if action == "escalate":
+            # Item-targeted: the escalation's failure is recorded on the
+            # item (deadline stays pending), NEVER on the feed's streak.
+            pass
+        else:
+            state.total_failures += 1
+            state.consecutive_failures += 1
+            state.health = max(0.0, state.health - cfg.health_failure_delta)
+            if state.circuit_state in ("OPEN", "HALF_OPEN"):
+                _trip(state, now, cfg)
+            elif state.consecutive_failures >= cfg.circuit_failure_threshold:
+                _trip(state, now, cfg)
+            else:
+                backoff = min(
+                    cfg.backoff_cap_seconds,
+                    cfg.backoff_base_seconds
+                    * (2 ** (state.consecutive_failures - 1)),
+                )
+                state.next_check_at = _iso(now + timedelta(seconds=backoff))
     return state
