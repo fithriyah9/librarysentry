@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import signal
 import sys
 from pathlib import Path
@@ -120,6 +121,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="committed trace filename (preview runs)")
     p_trap.add_argument("--title", default=None,
                         help="results document title (preview runs)")
+    p_trap.add_argument("--header-note", default=None,
+                        help="extra sentence for the results header "
+                             "(e.g. what this run supersedes)")
     return parser
 
 
@@ -200,11 +204,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "trap-runner":
         from librarysentry.traprunner import run_trap_pack
 
-        result = run_trap_pack(
-            pack_dir=args.pack_dir, results_path=args.results,
-            traces_dir=args.traces_dir,
-            **({"trace_name": args.trace_name} if args.trace_name else {}),
-            **({"title": args.title} if args.title else {}))
+        kwargs: dict = {}
+        flags: list[str] = []
+        for attr, kwarg, flag in (
+                ("pack_dir", "pack_dir", "--pack-dir"),
+                ("results", "results_path", "--results"),
+                ("traces_dir", "traces_dir", "--traces-dir"),
+                ("trace_name", "trace_name", "--trace-name"),
+                ("title", "title", "--title"),
+                ("header_note", "header_note", "--header-note")):
+            value = getattr(args, attr)
+            if value:
+                kwargs[kwarg] = value
+                flags += [flag, value]
+        if flags:
+            # The generated RESULTS.md must name the exact command
+            # that produced it, flags included.
+            kwargs["reproduce"] = " ".join(
+                ["PYTHONPATH=src", "python3", "-m", "librarysentry",
+                 "trap-runner"] + [shlex.quote(f) for f in flags])
+        result = run_trap_pack(**kwargs)
         print(f"trap pack run: {result['outcome']} — "
               f"{result['files']} files in "
               f"{result['duration_seconds']}s; classifications: "
