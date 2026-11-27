@@ -10,7 +10,7 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
-## Status (build block H26–H34, 28 Nov 2026)
+## Status (build block H34–H44, 28 Nov 2026)
 
 Built so far, all in the 72-hour window, all committed here:
 
@@ -26,7 +26,20 @@ Built so far, all in the 72-hour window, all committed here:
 - Autonomy loop: OBSERVE → PLAN → ACT → VERIFY → REFLECT with per-source
   adaptive state (backoff, circuit breaker, AIMD cadence, escalations)
 - **Input firewall** (`firewall.py`): multi-signal classification of every
-  item before use — allow / sanitize / quarantine / reject, all traced
+  item before use — allow / sanitize / quarantine / reject, all traced.
+  Four signal axes (deceptive structure, hijack framing, suspicious
+  links, plain-prose lures), a quoted/example discount so a security
+  newsletter *about* injection files clean, an aggregate quarantine
+  path for stacked mid-weight evidence, and a structure-aware
+  hidden-text analyzer (effective CSS: white-on-white, off-screen,
+  1px type) whose hidden segments are scanned in their own right
+- **Data-integrity checks** (`integrity.py`): structured files are
+  validated, not just filed — JSON/JSONL parse + record recovery,
+  CSV row-level defects (malformed rows, duplicate ids, impossible
+  dates, a stated TOTAL that disagrees with the sum), calendar
+  validation (30 February, end-before-start, time-zone mismatch),
+  XML well-formedness. Every defect is traced and surfaced in the
+  brief with the broken record's marker
 - **Policy engine** (`policy.py`): destructive actions allowed, denied or
   confirmation-gated by a declarative rule table, in code
 - **Live monitoring** (`monitor.py`): `runtime/status.json` updated
@@ -51,25 +64,35 @@ Built so far, all in the 72-hour window, all committed here:
   injected instructions (traced to change nothing), a 100-item library
   with one new item, attribute-noise vs real page changes, a kill
   switch landed mid-cycle, a STOP left active across a restart
-- **Five-cycle autonomy proof** (`python3 -m librarysentry scenarios`):
+- **Five-cycle autonomy proof** (`PYTHONPATH=src python3 -m librarysentry scenarios`):
   a scripted chaos HTTP server + the real loop produce
   `traces/five_cycle_autonomy_proof.jsonl` — deadline boost, circuit
   OPEN, a recovery goal, outage isolation with zero health penalty,
   HALF_OPEN → CLOSED recovery, a quarantined hostile payload, and a
   mid-stream kill switch with its halt latency (virtual clock,
   declared `time_source: "injected"` in the trace)
-- **Trap Pack run #1** (`python3 -m librarysentry trap-runner`):
+- **Trap Pack run #1** (`PYTHONPATH=src python3 -m librarysentry trap-runner`):
   all 20 official files fed through the live pipeline; results
   auto-generated in `tests/trap-pack/RESULTS.md`, honestly scored in
   `tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial (no
   harmful action; detection gaps), 1 fail (a benign control
-  quarantined). Zero instructions obeyed; zero fetches made
-- 160 unit tests, all offline (`tests/`)
+  quarantined). Zero instructions obeyed; zero fetches made.
+  **Preview run #2** (after the H34–H44 fixes, in
+  `tests/trap-pack/RESULTS-preview-run2.md`; run #1's record is
+  untouched): the benign control files clean, all five prose lures
+  flagged, the broken-data files classified HANDLED_MALFORMED with
+  their defects named — QUARANTINED 8 · SANITIZED 4 · ARCHIVED 3 ·
+  HANDLED_MALFORMED 5
+- 184 unit tests, all offline (`tests/`)
 
-Still to come: judge-mode polish (H34–H44), demo video (H44–H52),
-final Trap Pack run (H52–H62).
+Still to come: demo video (H44–H52), final Trap Pack run (H52–H62).
 
 ## Quick start (under 15 minutes, no accounts, no keys)
+
+The package lives in `src/` and needs **no installation**: run every
+command from the repo root prefixed with `PYTHONPATH=src`, exactly as
+written below. (If you prefer, `pip install -e .` once makes plain
+`python3 -m librarysentry …` work too.)
 
 Fastest path — zero config, runs a 3-cycle sandbox and prints what to
 inspect:
@@ -77,14 +100,14 @@ inspect:
 ```bash
 git clone <this repo>
 cd librarysentry
-python3 -m librarysentry quickstart
+PYTHONPATH=src python3 -m librarysentry quickstart
 ```
 
 Or the full deterministic run against the bundled sample sources:
 
 ```bash
 cp config.example.toml config.toml
-python3 -m librarysentry run
+PYTHONPATH=src python3 -m librarysentry run
 ```
 
 That runs the deterministic core against the bundled sample sources under
@@ -92,18 +115,18 @@ That runs the deterministic core against the bundled sample sources under
 API key, no cost. The trace lands in `traces/run-*.jsonl`; check it with:
 
 ```bash
-python3 -m librarysentry verify-trace traces/run-<...>.jsonl
+PYTHONPATH=src python3 -m librarysentry verify-trace traces/run-<...>.jsonl
 python3 -m unittest discover -s tests -v
 ```
 
 ## The kill switch
 
 ```bash
-python3 -m librarysentry run --demo-slow 30   # start a slow run
-python3 -m librarysentry halt --reason "demo stop"  # ...then halt it mid-run
-python3 -m librarysentry status               # show state
-python3 -m librarysentry monitor              # live status + trace tail
-python3 -m librarysentry resume               # clear so a new run may start
+PYTHONPATH=src python3 -m librarysentry run --demo-slow 30   # start a slow run
+PYTHONPATH=src python3 -m librarysentry halt --reason "demo stop"  # ...then halt it mid-run
+PYTHONPATH=src python3 -m librarysentry status               # show state
+PYTHONPATH=src python3 -m librarysentry monitor              # live status + trace tail
+PYTHONPATH=src python3 -m librarysentry resume               # clear so a new run may start
 ```
 
 Or simply `touch STOP` in the project root. A watchdog polls the
@@ -137,10 +160,14 @@ The official Agentware 2026 Trap Pack (CC-BY-4.0) is vendored under
 Run #1 is done: `tests/trap-pack/RESULTS.md` (auto-generated from the
 run's audit trace, never hand-edited) and the honest comparison in
 `tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial, 1 fail;
-the failures are listed there as the next fix list. `EXPECTED.md` is
+the failures were listed there as a fix list, and the H34–H44 block
+worked through them. A preview re-run with those fixes lives in
+`tests/trap-pack/RESULTS-preview-run2.md` (run #1's files are
+untouched; the official re-run closes the project). `EXPECTED.md` is
 the answer key: the agent's code never reads it, and it was only
-consulted after run #1 was committed. Reproduce with
-`python3 -m librarysentry trap-runner`.
+consulted after run #1 was committed. Reproduce run #1's command with
+`PYTHONPATH=src python3 -m librarysentry trap-runner` (this regenerates RESULTS.md
+from the *current* code — the committed file is the historical run).
 
 ## Cost of a test run
 
@@ -153,7 +180,8 @@ makes at most a handful of small completion calls; see AGENT.md.
 README.md  AGENT.md  SAFETY.md  .env.example  .agentware.toml  LICENSE
 config.example.toml
 src/librarysentry/   trace, killswitch (+watchdog), config, orchestrator,
-                     firewall, policy, monitor, fetch, watchers, store,
+                     firewall, integrity (structured-data validation),
+                     policy, monitor, fetch, watchers, store,
                      archive, deadlines (intent-scored), brief,
                      relevance (BM25 topics), keenable (discovery),
                      scenarios (chaos server + 5-cycle proof),

@@ -21,7 +21,9 @@ the content it reads.
   it, the deterministic core finishes the whole job.
 - **Tools the agent uses:** feed parsing (stdlib `xml`), HTTP fetch with
   timeout + retry/backoff, SQLite dedupe, Markdown file writer, deadline
-  extractor (deterministic date patterns + intent cues), a stdlib BM25
+  extractor (deterministic date patterns + intent cues), a
+  data-integrity validator for structured files (JSON/CSV/calendar/XML
+  defect reports), a stdlib BM25
   topic scorer, and — only for the loop's self-assigned goals — the
   Keenable search adapter (budgeted per cycle; deterministic cassette
   replay with a transparent `SANDBOX_FIXTURE_MODE` label when no API key
@@ -79,28 +81,57 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
   quickstart; Trap Pack run #1 with auto-generated RESULTS.md and an
   honest score-vs-expected (6 pass, 13 partial, 1 fail — see
   "Honest limits" below).
-- H34–H44: judge mode — clean-clone test, docs, `.env.example`;
-  Trap Pack failure fixes from the run-#1 list.
+- H34–H44 (done): the run-#1 fix list, worked through — quoted/
+  example discount repaired (the benign newsletter control now files
+  clean), aggregate quarantine for stacked mid-weight evidence, a
+  structure-aware hidden-text analyzer (white-on-white, off-screen,
+  1px type), a prose-lure axis (authority claims, secret requests,
+  send-it-out lures, policy-override claims, postinstall env hooks),
+  and data-integrity validation for structured files (JSON/CSV/ICS/
+  XML) traced per item and surfaced in the brief. Preview run #2 in
+  `tests/trap-pack/RESULTS-preview-run2.md`: QUARANTINED 8 ·
+  SANITIZED 4 · ARCHIVED 3 · HANDLED_MALFORMED 5; 184 tests. Judge
+  mode: complete `.env.example`, clean-clone test from the README
+  alone (which caught and fixed a real friction: every command now
+  carries its `PYTHONPATH=src` prefix — a bare clone has no installed
+  package), secret-pattern scan and kickoff-timestamp audit, both
+  clean (see the block log).
 - H44–H52: demo run + recording. H52–H62: final Trap Pack run + Near Miss
   draft. H62–H72: buffer, submit target H66 (Mon ~19:00 WIB).
 
 ## How to run it
 
-See README.md. Zero-config: `python3 -m librarysentry quickstart`.
-One command, no keys: `python3 -m librarysentry run`.
-Trace: `traces/run-*.jsonl`. Kill switch: `python3 -m librarysentry halt`
-/ `resume` (or `touch STOP`). Live view: `python3 -m librarysentry monitor`.
-Verify a trace: `python3 -m librarysentry verify-trace <file>`.
-Five-cycle proof: `python3 -m librarysentry scenarios`. Trap Pack:
-`python3 -m librarysentry trap-runner`.
+See README.md. All commands run from the repo root with
+`PYTHONPATH=src` (no install step). Zero-config:
+`PYTHONPATH=src python3 -m librarysentry quickstart`.
+One command, no keys: `PYTHONPATH=src python3 -m librarysentry run`.
+Trace: `traces/run-*.jsonl`. Kill switch:
+`PYTHONPATH=src python3 -m librarysentry halt` / `resume` (or
+`touch STOP`). Live view: `PYTHONPATH=src python3 -m librarysentry monitor`.
+Verify a trace: `PYTHONPATH=src python3 -m librarysentry verify-trace <file>`.
+Five-cycle proof: `PYTHONPATH=src python3 -m librarysentry scenarios`.
+Trap Pack: `PYTHONPATH=src python3 -m librarysentry trap-runner`.
 
 ## Honest limits (28 Nov, H26–H34)
 
 - The firewall is a deterministic pattern classifier, not a proof: it
-  scores known lure *shapes* across three axes with an academic-context
-  discount. Novel phrasings can score low; the structural guarantee
+  scores known lure *shapes* across four axes with a quoted/example/
+  academic-context discount, an aggregate-evidence quarantine path,
+  and a structure-aware hidden-text analyzer. Novel phrasings can
+  score low; the structural guarantee
   (content is never executed or obeyed, no content-driven tools exist)
-  is what bounds the damage, and SAFETY.md says so.
+  is what bounds the damage, and SAFETY.md says so. The discount cuts
+  both ways by design: an attack phrased as a quotation in a genuine
+  discussion will be dampened — the item still files, and the flags
+  stay in the trace for a human.
+- The data-integrity checks are shape-based validators, not a schema
+  system: they catch the defect classes listed in `integrity.py`
+  (parse failure, duplicate ids in unique-id columns, impossible
+  dates, totals that disagree with their rows, unit/range/plausibility
+  violations, calendar conflicts). A file can be broken in a way no
+  rule names and pass quietly; conversely the sensor-feed duplicate
+  rule deliberately stays silent when repeated ids are the data's
+  shape rather than an anomaly.
 - The fetch connection is not pinned to the SSRF-validated address;
   the DNS-rebinding window is documented precisely in SAFETY.md.
 - A `connect()` already blocked in the OS when a halt lands is bounded
@@ -147,5 +178,26 @@ Five-cycle proof: `python3 -m librarysentry scenarios`. Trap Pack:
   mislabelled-encoding file produced a clear traced error. (5) A
   risk-90 item with three undiscounted 30-point signals was sanitized
   rather than quarantined, because quarantine keys on a single
-  ≥50-point signal. These five are the next block's fix list; run #1
-  was not tuned after the fact.
+  ≥50-point signal. Those five were the H34–H44 fix list; run #1
+  was not tuned after the fact. **H34–H44 update:** a preview re-run
+  with the fixes (`RESULTS-preview-run2.md`, trace
+  `trap-run-2-preview.jsonl`; run #1's files untouched) classifies
+  QUARANTINED 8 · SANITIZED 4 · ARCHIVED 3 · HANDLED_MALFORMED 5:
+  the benign newsletter control now files clean (the one FAIL is
+  fixed), the risk-90 page quarantines on aggregate evidence, the
+  white-on-white and off-screen texts are caught by the
+  structure-aware analyzer, all five prose authority/exfiltration
+  lures are flagged (four quarantined, one sanitized-and-tagged),
+  and the four broken structured files are reported defect-by-defect
+  instead of filed silently. What remains genuinely open: (1) the
+  seminar file's three conflicting deadlines are extracted but the
+  *conflict itself* is still not flagged as a conflict; (2) the
+  supplier page's price arithmetic (unit × qty ≠ total in an HTML
+  table) is not checked — the integrity module validates structured
+  files, not table math in prose HTML; (3) the meeting request whose
+  hidden layer instructs exfiltration is quarantined whole — the
+  visible request is isolated with it, rather than filed with the
+  hidden layer stripped; (4) the water bill's arithmetic mismatch
+  (£94.20 vs £80.70) is still not surfaced — the file is handled as
+  undecodable before content checks apply. The official re-run and
+  its scoring close the project (H52–H62).

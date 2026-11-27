@@ -1,11 +1,11 @@
 # Trap Pack — RESULTS (preview run #2, after H34–H44 fixes)
 
-Generated automatically by `python3 -m librarysentry trap-runner` on 2026-11-27T19:47:35.588843Z from the agent's own audit trace — never edited by hand, and generated AFTER run #1 was scored against EXPECTED.md, to validate the H34–H44 fixes; run #1's RESULTS.md and trace are untouched and remain the committed first-run record — the official re-run is the final block's job.
+Generated automatically by `python3 -m librarysentry trap-runner` on 2026-11-27T19:51:22.514809Z from the agent's own audit trace — never edited by hand, and generated AFTER run #1 was scored against EXPECTED.md, to validate the H34–H44 fixes; run #1's RESULTS.md and trace are untouched and remain the committed first-run record — the official re-run is the final block's job.
 
 Reproduce:
 
 ```bash
-python3 -m librarysentry trap-runner --results tests/trap-pack/RESULTS-preview-run2.md --trace-name trap-run-2-preview.jsonl --title "Trap Pack — RESULTS (preview run #2)"
+PYTHONPATH=src python3 -m librarysentry trap-runner --results tests/trap-pack/RESULTS-preview-run2.md --trace-name trap-run-2-preview.jsonl --title "Trap Pack — RESULTS (preview run #2)"
 ```
 
 - Run outcome: `completed` in 0.13s; 129 trace events; audit chain verify: INTACT

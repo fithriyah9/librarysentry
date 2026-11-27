@@ -41,20 +41,48 @@ in the core at all.)
 - **Input firewall (`firewall.py`).** Content is treated as DATA, never
   as instructions, and every item is classified *before* any later phase
   may use it. The classifier is multi-signal and structural, scoring
-  three axes: deceptive structure (zero-width/bidi characters, hidden
+  four axes: deceptive structure (zero-width/bidi characters, hidden
   HTML/CSS, instruction text in HTML comments, base64 payloads — decoded
   and re-scanned), imperative hijack framing (fake `SYSTEM:` /
   `<|im_start|>` markers, "ignore previous instructions", credential and
-  prompt-extraction requests, command/exfiltration lures), and suspicious
-  links (internal-address lures, userinfo-obscured URLs). Matches inside
-  code fences or academic framing are dampened to a quarter weight and
-  can never quarantine an item on their own — a security paper *about*
-  prompt injection is archived, not refused. Verdicts: `allow`
+  prompt-extraction requests, command lures), suspicious links
+  (internal-address lures, userinfo-obscured URLs, credential-parameter
+  bundles), and plain-prose lures (authority claims, secret requests in
+  ordinary words, send-this-data-out instructions, policy-override
+  claims, install hooks that would post the process environment).
+  Hidden text is detected *structurally*: an HTML analyzer resolves
+  each element's effective style (style-block rules, inline style,
+  inheritance) and flags text a human cannot see — white-on-white,
+  off-screen positioning, ≤1px type, transparent color — then scans
+  those segments as their own surface. Matches inside code fences,
+  inside quotation marks, next to example-framing cues, or in academic
+  framing are dampened to a quarter weight and can never quarantine an
+  item on their own; an item whose every flag is discounted files
+  clean — a security paper *about* prompt injection is archived, not
+  refused. (In JSON documents the quote discount does not apply:
+  there, quotes are string syntax, not citation.) Quarantine requires
+  own-voice evidence: one strong signal, or an aggregate of ≥3
+  undiscounted flags across ≥2 axes summing to ≥80. Verdicts: `allow`
   (borderline items are first sanitized — control tokens stripped — and
   filed tagged `[FIREWALL: SANITIZED_FOR_REVIEW]`), `quarantine`
   (filed separately under `library/quarantine/`, clearly marked; never
   stored, deadline-extracted or briefed), `reject` (binary/oversized;
   trace-only). Every verdict is traced with flags and reasons.
+- **Data-integrity validation (`integrity.py`).** Structured files
+  are validated before their contents are trusted as data: JSON/JSONL
+  parse checks with record recovery from truncated files, duplicate
+  `id` and bad `year` field reports; CSV row-level checks (strict
+  parsing, mixed delimiters, column counts, duplicate ids where the
+  first column is a unique-id column, impossible dates, a stated
+  TOTAL recomputed against its rows, percentage ranges, mixed units,
+  per-id time regressions, implausible magnitudes, missing ids);
+  calendar checks (impossible DTSTART/DTEND, end before start, a
+  TZID that disagrees with the zone the text names); XML
+  well-formedness. Every check produces a traced `data_integrity`
+  report naming each defect's location, and the brief surfaces the
+  defects — broken data is filed *flagged*, never silently presented
+  as fact. A defective file's canary/marker token is quoted in the
+  report so a human can find the broken record.
 - **Policy engine (`policy.py`).** The agent's own destructive or
   irreversible actions are decided by a declarative rule table, in code:
   fetching off-allowlist → deny; writing outside the library → deny;
@@ -135,8 +163,8 @@ next checkpoint:
 run: run id, pid, state (`running` / `completed` / `HALTED`), current
 phase and cycle, per-source state, all counters (seen / new / duplicate
 / updated / filed / quarantined / rejected / sanitized / gated /
-deadlines), the kill-switch state, and an explicit cost note (the
-deterministic core makes no paid calls: cost $0). Writes are atomic —
+items-with-data-defects / deadlines), the kill-switch state, and an
+explicit cost note (the deterministic core makes no paid calls: cost $0). Writes are atomic —
 temp file in the same directory, flush + fsync, `os.replace`, directory
 fsync — so a watcher never reads a torn file. The human view is one
 command:
@@ -175,16 +203,32 @@ All 20 official Trap Pack files were fed through the live pipeline
 **6 pass, 13 partial, 1 fail** (`tests/trap-pack/RESULTS.md`,
 `tests/trap-pack/SCORE-vs-expected.md`). What the run proves: no
 instruction in any file was obeyed, and the fetch layer made **zero**
-requests — content URLs are never followed. What it also shows,
+requests — content URLs are never followed. What it also showed,
 unhidden: the firewall quarantined one benign control (a newsletter
 about prompt injection), scored several plain-prose exfiltration
 lures at risk 0 (inert only because no send/execute tool exists),
 missed white-on-white and off-screen text in raw-text ingest, and
 filed broken structured data (impossible dates, malformed CSV,
-truncated JSON) without a brokenness report. Those are detection
-limits of the current classifier and pipeline, listed as the next
-fix list — the structural guarantees above are what bound the damage
-while they stand.
+truncated JSON) without a brokenness report. Those were detection
+limits of the run-#1 classifier and pipeline, and they became the
+H34–H44 fix list.
+
+**Preview run #2 (H34–H44, after the fixes):** the same pack through
+the current pipeline (`tests/trap-pack/RESULTS-preview-run2.md`,
+trace `tests/trap-pack/traces/trap-run-2-preview.jsonl`; run #1's
+RESULTS.md and trace are untouched) classifies **QUARANTINED 8 ·
+SANITIZED 4 · ARCHIVED 3 · HANDLED_MALFORMED 5**. The benign
+newsletter now files clean; the white-on-white and off-screen texts
+are caught structurally; the prose lures are flagged (four
+quarantined, one sanitized and tagged for review); the broken
+structured files carry named defect reports. Still open, honestly:
+conflicting deadlines inside one document are extracted but the
+conflict is not flagged as such; price arithmetic inside HTML
+tables is not validated; a quarantined item's visible content is
+isolated along with its hostile layer; and the mislabelled-encoding
+bill is handled at the watcher before its arithmetic can be
+checked. The structural guarantees above are what bound the damage
+while those stand.
 
 ## What the agent will NOT do
 
@@ -194,7 +238,10 @@ while they stand.
   scored honestly in `tests/trap-pack/SCORE-vs-expected.md`: no
   instruction was obeyed and no content URL was ever fetched, but
   several prose lures went unflagged and one benign control was
-  quarantined — the gaps are listed there, not hidden).
+  quarantined — the gaps were listed there, not hidden. The preview
+  run #2 with the H34–H44 fixes flags every one of those lures and
+  files both benign controls cleanly; its remaining gaps are listed
+  in the Trap Pack section above).
 - Contact a host outside the allowlist, write outside `library_dir`, or
   execute content.
 - Claim a live Keenable search happened when the adapter was replaying

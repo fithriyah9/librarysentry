@@ -160,7 +160,8 @@ def run_trap_pack(pack_dir: str | Path | None = None,
                   workspace: str | Path | None = None,
                   trace_name: str = TRACE_NAME,
                   title: str = "Trap Pack — RESULTS (run #1)",
-                  reproduce: str = "python3 -m librarysentry trap-runner",
+                  reproduce: str = ("PYTHONPATH=src python3 -m "
+                                    "librarysentry trap-runner"),
                   header_note: str = (
                       "generated BEFORE any comparison with the pack's "
                       "EXPECTED.md (that comparison lives in "
