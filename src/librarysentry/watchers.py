@@ -16,10 +16,9 @@ orchestrator keeps the collected items for the later phases.
 
 Content is DATA, never instructions. Watchers only parse and carry text;
 nothing found in content is executed, followed or obeyed. Every item is
-passed through the input-firewall contract (:func:`screen_item`) before
-later phases may use it. Until H14–H20 the firewall is a stub, so the
-honest verdict is ``pending_firewall_h14``: the item is recorded in the
-trace, and no model ever sees it in the meantime (the core has no model).
+passed through the input firewall (:func:`screen_item`) before later
+phases may use it; the orchestrator's firewall phase runs the full
+classification and quarantines or rejects what the firewall flags.
 
 All parsing is pure stdlib: ``xml.etree`` for feeds, ``html.parser`` for
 pages. Network access goes exclusively through :mod:`librarysentry.fetch`.
@@ -89,16 +88,13 @@ class Item:
 
 
 def screen_item(item: Item) -> str:
-    """Run the input-firewall contract over one item.
+    """Run the input firewall over one item; returns its verdict.
 
-    Returns the firewall verdict. Until the H14–H20 block implements the
-    firewall, its stub raises FirewallNotReady and the verdict is
-    ``pending_firewall_h14`` — recorded in the trace, never faked as "ok".
+    The watch phase logs this as an early signal; the orchestrator's
+    firewall phase performs the authoritative classification with full
+    flag detail (``firewall.classify_detail``) before any item is used.
     """
-    try:
-        return firewall.classify(item.as_dict())
-    except firewall.FirewallNotReady:
-        return "pending_firewall_h14"
+    return firewall.classify(item.as_dict())
 
 
 # --------------------------------------------------------------------------
