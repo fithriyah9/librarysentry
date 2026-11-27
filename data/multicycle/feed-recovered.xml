@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Multicycle demo fixture: the recovered home of the study-circle
+     feed. dead-feed points at fixtures/feed-gone.xml (absent); the
+     loop's RECOVERY_GOAL finds this mirror via the Keenable cassette
+     and heals the source onto it. -->
+<rss version="2.0">
+  <channel>
+    <title>Study Circle Announcements</title>
+    <link>https://example.org/study-circle</link>
+    <description>Announcements for the reading study circle.</description>
+    <item>
+      <title>Study circle registration open</title>
+      <link>https://example.org/study-circle/registration</link>
+      <guid>urn:multicycle:recovered:1</guid>
+      <pubDate>Fri, 27 Nov 2026 09:00:00 GMT</pubDate>
+      <description>Registration for the study circle is now open. The registration deadline is 5 December 2026.</description>
+    </item>
+  </channel>
+</rss>
