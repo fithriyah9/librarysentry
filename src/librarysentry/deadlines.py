@@ -13,7 +13,8 @@ What counts as a deadline (H20-H26: intent-scored):
   ``batas waktu``, ``batas akhir``, ``penutupan``, ``paling lambat``,
   ...) add weight; publication cues (``published``, ``posted``,
   ``updated``, ``accessed``, ``diterbitkan``, ``diperbarui``,
-  ``ditulis``) subtract more. Only a date whose window scores positive
+  ``ditulis``) subtract (0.75 each, so two of them outweigh one stray
+  positive). Only a date whose window scores positive
   becomes a deadline — a publication date no longer impersonates one,
   and the date no longer needs to share a sentence with the keyword,
   only a window. The enclosing sentence becomes the deadline's title
@@ -79,7 +80,11 @@ PUBLICATION_CUES = (
     "ditulis",
 )
 INTENT_WINDOW_CHARS = 100
-_PUBLICATION_WEIGHT = 1.5
+# A publication cue alone must sink a date (−0.75 < 0), but a real
+# deadline cue on the same page ("Published Nov 1 — registration ends
+# Dec 10") must still win (+1 − 0.75 > 0). Two publication cues
+# ("published … updated …") outweigh one stray positive.
+_PUBLICATION_WEIGHT = 0.75
 
 _MONTHS = {
     "january": 1, "januari": 1, "jan": 1,

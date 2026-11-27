@@ -88,12 +88,15 @@ class BM25Scorer:
             return 0.0
         counts = Counter(tokens)
         dl = len(tokens)
+        # Empty corpus (the library's first item): no mean length
+        # exists yet, so the document is its own average (ratio 1).
+        avgdl = self.avgdl if self.n_docs > 0 else float(dl)
         total = 0.0
         for term in set(query_terms):
             tf = counts.get(term, 0)
             if tf == 0:
                 continue
-            denom = tf + K1 * (1.0 - B + B * dl / self.avgdl)
+            denom = tf + K1 * (1.0 - B + B * dl / avgdl)
             total += self.idf(term) * (tf * (K1 + 1.0)) / denom
         return round(total, 4)
 
