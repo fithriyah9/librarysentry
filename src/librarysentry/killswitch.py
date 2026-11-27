@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -189,6 +190,66 @@ class PendingCallRegistry:
             call.mark_cancelled()
             cancelled.append(call.name)
         return cancelled
+
+
+class KillWatchdog:
+    """Preemptive trip: polls the triggers every ~25 ms so a halt lands
+    WHILE work is in flight, not only at the next cooperative checkpoint.
+
+    On the first poll that sees the switch engaged, the watchdog stamps
+    ``tripped_at`` and fires its callbacks — cancel pending calls, close
+    in-flight fetch responses, roll back an open store transaction.
+    The run's own checkpoints still decide the final outcome and write
+    the audit events; the watchdog makes the stop immediate and measures
+    the halt latency (``latency_ms`` at the moment the run confirms the
+    stop). A connect() already blocked inside the OS cannot be recalled
+    this way; it remains bounded by the fetch timeout (10s ceiling) and
+    the run stops before anything further is read or filed.
+    """
+
+    def __init__(
+        self,
+        switch: KillSwitch,
+        callbacks=(),
+        poll_seconds: float = 0.025,
+    ) -> None:
+        self.switch = switch
+        self.callbacks = list(callbacks)
+        self.poll_seconds = poll_seconds
+        self.tripped_at: float | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._watch, name="kill-watchdog", daemon=True
+        )
+        self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(self.poll_seconds):
+            if self.switch.is_stopped():
+                self.tripped_at = time.monotonic()
+                for callback in self.callbacks:
+                    try:
+                        callback()
+                    except Exception:
+                        pass  # a failing callback must not save the run
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def latency_ms(self) -> float | None:
+        """Milliseconds since the watchdog saw the trip, or None."""
+        if self.tripped_at is None:
+            return None
+        return round((time.monotonic() - self.tripped_at) * 1000, 1)
 
 
 def main(argv: list[str] | None = None) -> int:

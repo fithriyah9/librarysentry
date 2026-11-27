@@ -9,6 +9,8 @@ Run: python -m unittest discover -s tests -v
 import io
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -237,6 +239,59 @@ class TestFetcher(unittest.TestCase):
         with self.assertRaises(KillSwitchEngaged):
             fetcher.fetch("https://example.com/feed")
         self.assertEqual(len(opener.calls), 1)  # the retry never fired
+
+    def test_watchdog_close_aborts_a_blocked_read(self):
+        """A halt mid-body-read: cancel_inflight() closes the response
+        from another thread and the fetch surfaces as KillSwitchEngaged
+        instead of waiting for the body."""
+
+        class BlockingResponse:
+            def __init__(self):
+                self.status = 200
+                self.headers = {"Content-Type": "text/xml"}
+                self._closed = threading.Event()
+
+            def read(self, n=-1):
+                self._closed.wait(timeout=5)
+                raise ConnectionResetError("closed by the watchdog")
+
+            def close(self):
+                self._closed.set()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        switch = KillSwitch(self.root)
+        response = BlockingResponse()
+        fetcher = Fetcher(
+            make_cfg(), switch=switch,
+            opener=lambda request, timeout=None: response,
+            resolver=public_resolver, sleeper=self.delays.append,
+        )
+        errors = []
+
+        def work():
+            try:
+                fetcher.fetch("https://example.com/feed")
+            except Exception as exc:  # captured for assertion below
+                errors.append(exc)
+
+        started = time.monotonic()
+        thread = threading.Thread(target=work)
+        thread.start()
+        time.sleep(0.3)  # the read is now blocked in flight
+        switch.request_stop("halt mid-read", source="unit-test")
+        closed = fetcher.cancel_inflight()
+        thread.join(timeout=3)
+        elapsed = time.monotonic() - started
+        self.assertFalse(thread.is_alive(), "fetch did not abort promptly")
+        self.assertEqual(closed, 1)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], KillSwitchEngaged)
+        self.assertLess(elapsed, 3.0)
 
 
 class TestReadCappedFile(unittest.TestCase):

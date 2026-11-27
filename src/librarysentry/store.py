@@ -209,6 +209,19 @@ class Store:
     def close(self) -> None:
         self.conn.close()
 
+    def rollback_open(self) -> None:
+        """Roll back any open transaction (kill-switch watchdog callback).
+
+        Every public store method commits eagerly, so a transaction is
+        only ever open inside a single call; this covers exactly that
+        window and is a no-op the rest of the time.
+        """
+        try:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+        except Exception:
+            pass
+
     def __enter__(self) -> "Store":
         return self
 

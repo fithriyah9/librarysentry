@@ -45,6 +45,7 @@ from .fetch import MAX_ITEMS_PER_CYCLE, Fetcher
 from .killswitch import (
     KillSwitch,
     KillSwitchEngaged,
+    KillWatchdog,
     PendingCallRegistry,
 )
 from .store import Store
@@ -518,7 +519,7 @@ class Orchestrator:
                 "stopped",
                 {"at": "run_start", "reason": meta.get("reason"), "source": meta.get("source")},
             )
-            self.monitor.update(state="refused: STOP is set")
+            self.monitor.update(state="HALTED")
             return "refused: STOP is set"
         self.monitor.update(state="running", phase=None)
         self.trace.log(
@@ -531,17 +532,54 @@ class Orchestrator:
                 "allowlist_hosts": self.cfg.allowlist_hosts,
             },
         )
+        # Preemptive kill switch: a watchdog polls the triggers every
+        # ~25ms and, on a trip, cancels pending calls, closes in-flight
+        # fetches and rolls back any open store transaction — the stop
+        # lands mid-flight, not just at the next phase boundary.
+        watchdog = KillWatchdog(
+            self.switch,
+            callbacks=[
+                lambda: self.registry.cancel_pending(),
+                lambda: (
+                    self._fetcher.cancel_inflight()
+                    if self._fetcher is not None else 0
+                ),
+                self.store.rollback_open,
+            ],
+        )
+        watchdog.start()
         try:
             for phase in PHASES:
                 self._phase(phase)
         except KillSwitchEngaged as exc:
             cancelled = self.registry.cancel_pending()
+            if watchdog.tripped_at is None:
+                # The cooperative checkpoint beat the watchdog's 25 ms
+                # poll; give it a moment so the latency figure in the
+                # audit event is a measurement, not a gap.
+                for _ in range(20):
+                    if watchdog.tripped_at is not None:
+                        break
+                    time.sleep(0.01)
+            meta = self.switch.read_stop_meta() or {}
+            self.trace.log(
+                "kill_switch_engaged",
+                {
+                    "halt_latency_ms": watchdog.latency_ms(),
+                    "watchdog_tripped": watchdog.tripped_at is not None,
+                    "reason": meta.get("reason"),
+                    "source": meta.get("source"),
+                    "cancelled_pending": cancelled,
+                },
+            )
             self.trace.log(
                 "stopped",
                 {"at": "mid_run", "reason": str(exc), "cancelled_pending": cancelled},
             )
-            self.monitor.update(state="stopped", counts=self._counts())
+            self.monitor.update(state="HALTED", counts=self._counts())
             return "stopped"
+        finally:
+            watchdog.stop()
         self.trace.log(
             "run_summary",
             {

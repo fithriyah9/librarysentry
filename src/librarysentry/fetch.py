@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -213,6 +214,34 @@ class Fetcher:
             opener = urllib.request.build_opener(handler).open
         self._open = opener
         self.stats = {"fetches": 0, "failures": 0, "refusals": 0, "bytes": 0}
+        # In-flight responses, so the kill-switch watchdog can close
+        # them mid-read instead of waiting for the body to finish.
+        self._inflight: set = set()
+        self._inflight_lock = threading.Lock()
+
+    def _track(self, response) -> None:
+        with self._inflight_lock:
+            self._inflight.add(response)
+
+    def _untrack(self, response) -> None:
+        with self._inflight_lock:
+            self._inflight.discard(response)
+
+    def cancel_inflight(self) -> int:
+        """Close every in-flight response (kill-switch watchdog callback).
+
+        Closing a response from another thread interrupts a blocked body
+        read; the fetch then surfaces as KillSwitchEngaged. Returns how
+        many responses were closed.
+        """
+        with self._inflight_lock:
+            targets = list(self._inflight)
+        for response in targets:
+            try:
+                response.close()
+            except Exception:
+                pass
+        return len(targets)
 
     def _check_switch(self) -> None:
         if self.switch is not None:
@@ -288,13 +317,27 @@ class Fetcher:
             raise FetchError(f"HTTP {exc.code} for {url}") from exc
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             raise _Retryable(f"{type(exc).__name__}: {exc}") from exc
-        with response:
-            status = getattr(response, "status", None) or getattr(
-                response, "code", None
-            )
-            headers = getattr(response, "headers", None)
-            content_type = headers.get("Content-Type", "") if headers else ""
-            body, truncated = self._read_capped(response)
+        self._track(response)
+        try:
+            with response:
+                status = getattr(response, "status", None) or getattr(
+                    response, "code", None
+                )
+                headers = getattr(response, "headers", None)
+                content_type = headers.get("Content-Type", "") if headers else ""
+                body, truncated = self._read_capped(response)
+        except KillSwitchEngaged:
+            raise
+        except OSError as exc:
+            # A read that dies because the watchdog closed the response
+            # after a halt is a stop, not a transient failure.
+            if self.switch is not None and self.switch.is_stopped():
+                raise KillSwitchEngaged(
+                    "fetch aborted by the kill switch"
+                ) from exc
+            raise _Retryable(f"{type(exc).__name__}: {exc}") from exc
+        finally:
+            self._untrack(response)
         return FetchResult(
             url=url,
             status=status,
@@ -308,6 +351,7 @@ class Fetcher:
         total = 0
         truncated = False
         while True:
+            self._check_switch()
             chunk = response.read(_READ_CHUNK)
             if not chunk:
                 break

@@ -19,7 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from librarysentry.__main__ import main as cli_main
 from librarysentry.agent.loop import AutonomyLoop
 from librarysentry.config import Config, Source
-from librarysentry.killswitch import KillSwitch
+from librarysentry.killswitch import KillSwitch, KillWatchdog
+from librarysentry.orchestrator import Orchestrator
+from librarysentry.trace import TraceLogger
 
 
 class TestHaltResumeCli(unittest.TestCase):
@@ -113,6 +115,62 @@ class TestLoopHalt(unittest.TestCase):
             loop2 = AutonomyLoop(cfg, root=root, network_probe=lambda: True)
             summary2 = loop2.run_cycles(1, interval=0)
             self.assertEqual(summary2["outcome"], "completed")
+
+
+class TestWatchdog(unittest.TestCase):
+    def test_watchdog_trips_within_poll_cycles_and_fires_callbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            switch = KillSwitch(root)
+            fired = []
+            watchdog = KillWatchdog(
+                switch, callbacks=[lambda: fired.append("cancelled")])
+            watchdog.start()
+            try:
+                time.sleep(0.1)
+                KillSwitch(root).request_stop("watchdog test", source="test")
+                deadline = time.time() + 2.0
+                while time.time() < deadline and not fired:
+                    time.sleep(0.01)
+            finally:
+                watchdog.stop()
+            self.assertEqual(fired, ["cancelled"])
+            self.assertIsNotNone(watchdog.tripped_at)
+            self.assertIsNotNone(watchdog.latency_ms())
+
+    def test_stopped_run_traces_kill_switch_engaged_with_latency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = Config(trace_dir=root / "traces",
+                         library_dir=root / "library")
+            trace = TraceLogger(cfg.trace_dir, run_id="watchdog-run")
+            orch = Orchestrator(cfg, trace, KillSwitch(root),
+                                demo_slow_seconds=10.0)
+            outcome = []
+            thread = threading.Thread(
+                target=lambda: outcome.append(orch.run()))
+            thread.start()
+            time.sleep(0.6)
+            KillSwitch(root).request_stop("halt during slow work",
+                                          source="test")
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+            trace.close(outcome[0] if outcome else "unknown")
+            self.assertEqual(outcome, ["stopped"])
+            events = [
+                json.loads(line)
+                for line in (cfg.trace_dir / trace.path.name)
+                .read_text(encoding="utf-8").splitlines()
+            ]
+            engaged = [e for e in events
+                       if e["event"] == "kill_switch_engaged"]
+            self.assertEqual(len(engaged), 1)
+            self.assertTrue(engaged[0]["detail"]["watchdog_tripped"])
+            self.assertIsNotNone(engaged[0]["detail"]["halt_latency_ms"])
+            # And the monitor agrees the run is HALTED.
+            from librarysentry import monitor
+            status = monitor.read_status(root / "runtime")
+            self.assertEqual(status["state"], "HALTED")
 
 
 if __name__ == "__main__":

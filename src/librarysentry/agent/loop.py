@@ -152,7 +152,7 @@ class AutonomyLoop:
             if self.switch.is_stopped():
                 trace.log("stopped", {"at": "loop_start"})
                 summary["outcome"] = "refused: STOP is set"
-                self.monitor.update(state=summary["outcome"])
+                self.monitor.update(state="HALTED")
                 return summary
             trace.log(
                 "loop_config",
@@ -189,7 +189,9 @@ class AutonomyLoop:
             trace.log("stopped", {"at": "between_cycles"})
             summary["outcome"] = "stopped"
         finally:
-            self.monitor.update(state=summary["outcome"])
+            self.monitor.update(
+                state="HALTED" if summary["outcome"] == "stopped"
+                else summary["outcome"])
             trace.close(summary["outcome"])
         return summary
 
