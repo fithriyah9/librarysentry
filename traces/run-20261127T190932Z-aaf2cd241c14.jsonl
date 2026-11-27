@@ -1,0 +1,6 @@
+{"detail": {"trace_file": "run-20261127T190932Z-aaf2cd241c14.jsonl"}, "event": "run_start", "run_id": "aaf2cd241c14", "seq": 1, "ts": "2026-11-27T19:09:32.928283Z"}
+{"detail": {"allowlist_hosts": [], "fetch_timeout_seconds": 10, "llm_enabled": false, "max_items_per_run": 50, "sources": ["sample-feed", "sample-docs"]}, "event": "run_config", "run_id": "aaf2cd241c14", "seq": 2, "ts": "2026-11-27T19:09:32.995148Z"}
+{"detail": {"phase": "watch"}, "event": "phase_start", "run_id": "aaf2cd241c14", "seq": 3, "ts": "2026-11-27T19:09:33.004382Z"}
+{"detail": {"cancelled_pending": [], "halt_latency_ms": 83.9, "reason": "H14-H20 demo halt", "source": "cli-halt", "watchdog_tripped": true}, "event": "kill_switch_engaged", "run_id": "aaf2cd241c14", "seq": 4, "ts": "2026-11-27T19:09:35.037736Z"}
+{"detail": {"at": "mid_run", "cancelled_pending": [], "reason": "kill switch engaged (reason='H14-H20 demo halt', source='cli-halt')"}, "event": "stopped", "run_id": "aaf2cd241c14", "seq": 5, "ts": "2026-11-27T19:09:35.118535Z"}
+{"detail": {"outcome": "stopped"}, "event": "run_end", "run_id": "aaf2cd241c14", "seq": 6, "ts": "2026-11-27T19:09:35.161982Z"}
