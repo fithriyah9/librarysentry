@@ -15,6 +15,13 @@ Commands:
   status        show kill switch state.
   monitor       render runtime/status.json + tail the newest trace.
   verify-trace  replay a trace file and check its integrity.
+  scenarios     run the five-cycle autonomy proof against the local
+                chaos server and copy its trace to
+                traces/five_cycle_autonomy_proof.jsonl.
+  quickstart    zero-config judge sandbox: accelerated cycles, live
+                phase transitions, brief + audit verify, artifact paths.
+  trap-runner   feed the whole Trap Pack through the live pipeline
+                and auto-generate tests/trap-pack/RESULTS.md.
 """
 
 from __future__ import annotations
@@ -90,6 +97,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_verify = sub.add_parser("verify-trace", help="check a trace file's integrity")
     p_verify.add_argument("path")
+
+    sub.add_parser(
+        "scenarios",
+        help="five-cycle autonomy proof vs the local chaos server")
+
+    sub.add_parser(
+        "quickstart",
+        help="zero-config judge sandbox (accelerated cycles + brief)")
+
+    p_trap = sub.add_parser(
+        "trap-runner",
+        help="run the Trap Pack through the live pipeline, "
+             "generate tests/trap-pack/RESULTS.md")
+    p_trap.add_argument("--pack-dir", default=None,
+                        help="upstream pack dir (default: vendored pack)")
+    p_trap.add_argument("--results", default=None,
+                        help="RESULTS.md output path")
+    p_trap.add_argument("--traces-dir", default=None,
+                        help="where the run's trace is committed")
     return parser
 
 
@@ -141,6 +167,48 @@ def main(argv: list[str] | None = None) -> int:
         result = verify(args.path)
         print(json.dumps(result, indent=2))
         return 0 if result["intact"] else 1
+    if args.command == "scenarios":
+        import shutil
+        import tempfile
+
+        from librarysentry.scenarios import run_five_cycle_proof
+
+        dest = Path("traces") / "five_cycle_autonomy_proof.jsonl"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+                prefix="librarysentry-scenarios-") as tmp:
+            result = run_five_cycle_proof(tmp)
+            shutil.copy(result["trace"], dest)
+        print(f"five-cycle autonomy proof: {result['outcome']} — "
+              f"{result['events']} events, all beats verified")
+        for name, ok in result["beats"].items():
+            print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+        print(f"audit chain: "
+              f"{'INTACT' if result['verify']['intact'] else 'BROKEN'}")
+        print(f"trace copied to: {dest}")
+        return 0
+    if args.command == "quickstart":
+        from librarysentry.quickstart import run_quickstart
+
+        result = run_quickstart()
+        ok = result["outcome"] == "completed" and result["trace_intact"]
+        return 0 if ok else 3
+    if args.command == "trap-runner":
+        from librarysentry.traprunner import run_trap_pack
+
+        result = run_trap_pack(
+            pack_dir=args.pack_dir, results_path=args.results,
+            traces_dir=args.traces_dir)
+        print(f"trap pack run: {result['outcome']} — "
+              f"{result['files']} files in "
+              f"{result['duration_seconds']}s; classifications: "
+              + ", ".join(f"{k} {v}" for k, v in
+                          sorted(result["counts"].items())))
+        print(f"audit chain: "
+              f"{'INTACT' if result['trace_intact'] else 'BROKEN'} "
+              f"({result['trace']})")
+        print(f"results written to: {result['results']}")
+        return 0 if result["outcome"] == "completed" else 3
     return 1
 
 
