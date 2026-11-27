@@ -1,0 +1,52 @@
+# LibrarySentry example configuration.
+# Copy to config.toml and edit. Every value also has an env override
+# (LIBRARYSENTRY_<UPPER_NAME>), except the source allowlist, which is
+# config-only by design: an environment variable must never be able to
+# silently widen where the agent fetches from.
+#
+# The agent runs fully offline with the defaults below: the bundled sample
+# sources under data/samples/ are local files, so a judge needs no API key.
+
+[run]
+# Max items processed in one run (hard cap, prevents runaway loops).
+max_items_per_run = 50
+# Max seconds a single fetch may take before it is abandoned.
+fetch_timeout_seconds = 15
+# Retries for a failed fetch, with exponential backoff (1s, 2s, 4s).
+fetch_retries = 2
+
+[paths]
+# Where archived Markdown notes and the daily brief are written.
+# The agent may ONLY write inside this directory.
+library_dir = "library"
+# Where append-only JSONL traces are written.
+trace_dir = "traces"
+# Local folder the folder-watcher monitors (sample docs for the demo run).
+watch_dir = "data/samples"
+
+[llm]
+# Optional enhancer only. "off" (default) = the deterministic core does the
+# whole job: fetch, dedupe, archive, deadline extraction, brief.
+# Set enabled = true and LIBRARYSENTRY_LLM_API_KEY to use it for better
+# summaries and topic classification. Nothing else changes.
+enabled = false
+provider = ""
+model = ""
+
+[[sources]]
+# Sample RSS feed, served from a local file so the demo run needs no network.
+name = "sample-feed"
+kind = "rss"
+url = "data/samples/feed.xml"
+enabled = true
+
+[[sources]]
+name = "sample-docs"
+kind = "folder"
+url = "data/samples/docs"
+enabled = true
+
+[allowlist]
+# The ONLY network hosts the fetcher may contact. Anything else is refused
+# by the policy engine before a socket is opened. Add hosts here only.
+hosts = []

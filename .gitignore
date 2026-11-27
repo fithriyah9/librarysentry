@@ -1,0 +1,16 @@
+# Secrets and local state — never commit these.
+.env
+STOP
+STOP.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Runtime outputs (regenerated every run; traces/ is the exception: traces are
+# the audit receipt and ARE committed — see traces/README.md)
+library/*
+!library/.gitkeep
