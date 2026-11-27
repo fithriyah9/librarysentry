@@ -24,7 +24,13 @@ it is told to check. The loop is the agent around it:
   everything is traced per source. Skipped sources keep their state —
   that memory is what makes the next cycle decide differently, and any
   cycle's decisions can be replayed from the previous cycle's REFLECT
-  output alone.
+  output alone. REFLECT also applies the outage ratio rule: when ≥80%
+  of the cycle's remote checks (≥3) failed together, those failures are
+  reclassified ``offline`` — the network is blamed, not the sources.
+  The OBSERVE DNS probe remains as the cheap pre-cycle check; the two
+  are complementary (the probe sees a dead network before any fetch is
+  spent, the ratio rule sees one that dies mid-cycle or resolves DNS
+  while connections fail).
 
 Cycles repeat ``--cycles N`` times, ``--interval S`` seconds apart; the
 kill switch is honoured before every cycle and during the wait. The
@@ -42,12 +48,24 @@ from pathlib import Path
 
 from ..config import Config, Source
 from ..killswitch import KillSwitch, KillSwitchEngaged
+from ..monitor import StatusWriter, runtime_dir_for
 from ..orchestrator import Orchestrator
 from ..store import Store
 from ..trace import TraceLogger, verify
 from .planner import PlanInput, PlannerConfig, plan_cycle, reflect_outcome
 
 CHECK_ACTIONS = ("check", "check_priority", "escalate", "probe")
+
+# Outage rule (REFLECT): when at least OUTAGE_MIN_SOURCES remote sources
+# were checked in one cycle and at least OUTAGE_FAILURE_RATIO of them
+# failed, the failures are blamed on the host network, not the sources —
+# their outcomes become "offline" (no health/streak/circuit effect).
+# This complements the OBSERVE DNS probe: the probe catches a network
+# that is already dead before the cycle starts; the ratio rule catches
+# one that dies (or whose DNS still resolves while connections fail)
+# mid-cycle, from the cycle's own receipts.
+OUTAGE_MIN_SOURCES = 3
+OUTAGE_FAILURE_RATIO = 0.8
 
 
 def _is_remote(source: Source) -> bool:
@@ -103,6 +121,9 @@ class AutonomyLoop:
         self._now_fn = now_fn
         self.switch = KillSwitch(self.root)
         self.store = Store(cfg.library_dir)
+        # Set by run_cycles (one StatusWriter per loop run, shared with
+        # each cycle's orchestrator); None outside a loop run.
+        self.monitor: StatusWriter | None = None
 
     def _now(self) -> datetime:
         if self._now_fn is not None:
@@ -121,11 +142,17 @@ class AutonomyLoop:
     def run_cycles(self, cycles: int, interval: float = 0.0) -> dict:
         """Run ``cycles`` autonomy cycles. Returns a summary dict."""
         trace = TraceLogger(self.cfg.trace_dir, filename=self.trace_filename)
+        self.monitor = StatusWriter(
+            runtime_dir_for(self.cfg.trace_dir),
+            run_id=trace.run_id,
+            switch=self.switch,
+        )
         summary = {"cycles": [], "outcome": "completed", "trace": str(trace.path)}
         try:
             if self.switch.is_stopped():
                 trace.log("stopped", {"at": "loop_start"})
                 summary["outcome"] = "refused: STOP is set"
+                self.monitor.update(state=summary["outcome"])
                 return summary
             trace.log(
                 "loop_config",
@@ -147,6 +174,7 @@ class AutonomyLoop:
             )
             for cycle in range(1, cycles + 1):
                 self.switch.check()
+                self.monitor.update(state="running", cycle=cycle)
                 result = self._run_cycle(trace, cycle)
                 summary["cycles"].append(result)
                 if result["outcome"] == "stopped":
@@ -161,6 +189,7 @@ class AutonomyLoop:
             trace.log("stopped", {"at": "between_cycles"})
             summary["outcome"] = "stopped"
         finally:
+            self.monitor.update(state=summary["outcome"])
             trace.close(summary["outcome"])
         return summary
 
@@ -215,6 +244,7 @@ class AutonomyLoop:
                 store=self.store,
                 source_filter=to_check,
                 escalated_sources=escalated,
+                monitor=self.monitor,
             )
             outcome = orch.run()
         else:
@@ -226,6 +256,56 @@ class AutonomyLoop:
         anomalies = set(checks.get("parse_anomalies", []))
 
         # REFLECT --------------------------------------------------------
+        # Fold every checked source's raw outcome first (VERIFY's
+        # parse-anomaly verdict included), then apply the outage rule
+        # before any state mutates: if >=80% of this cycle's remote
+        # checks failed together (and at least 3 were checked), those
+        # failures are the host network's, not the sources'.
+        outcomes: dict[str, str] = {}
+        for decision in decisions:
+            if decision.source not in to_check:
+                continue
+            raw = (
+                orch.source_outcomes.get(decision.source, "error")
+                if orch is not None
+                else "error"
+            )
+            if raw == "ok" and decision.source in anomalies:
+                raw = "parse_anomaly"
+            outcomes[decision.source] = raw
+        remote_by_name = {
+            s.name: _is_remote(s) for s in self.cfg.sources if s.enabled
+        }
+        remote_checked = [
+            name for name, oc in outcomes.items()
+            if remote_by_name.get(name)
+        ]
+        remote_failed = [
+            name for name in remote_checked if outcomes[name] == "error"
+        ]
+        if (
+            len(remote_checked) >= OUTAGE_MIN_SOURCES
+            and len(remote_failed) / len(remote_checked) >= OUTAGE_FAILURE_RATIO
+        ):
+            trace.log(
+                "outage_detected",
+                {
+                    "cycle": cycle,
+                    "remote_checked": len(remote_checked),
+                    "remote_failed": len(remote_failed),
+                    "ratio": round(
+                        len(remote_failed) / len(remote_checked), 3),
+                    "rule": (
+                        f">={OUTAGE_FAILURE_RATIO:.0%} of "
+                        f">={OUTAGE_MIN_SOURCES} remote checks failed "
+                        "together — failures reclassified as offline "
+                        "(no health/streak penalty)"
+                    ),
+                    "sources": remote_failed,
+                },
+            )
+            for name in remote_failed:
+                outcomes[name] = "offline"
         for decision in decisions:
             if decision.source not in to_check:
                 trace.log(
@@ -238,13 +318,7 @@ class AutonomyLoop:
                     },
                 )
                 continue
-            source_outcome = (
-                orch.source_outcomes.get(decision.source, "error")
-                if orch is not None
-                else "error"
-            )
-            if source_outcome == "ok" and decision.source in anomalies:
-                source_outcome = "parse_anomaly"
+            source_outcome = outcomes[decision.source]
             seen = (
                 sum(1 for item in orch.items if item.source == decision.source)
                 if orch is not None
@@ -313,7 +387,9 @@ class AutonomyLoop:
                 "parse_anomalies": [],
                 "ok": replay["intact"],
             }
-        filed_matches = orch.items_filed == (
+        # A policy-gated write is a completed filing decision, not a
+        # missing file: the note was deliberately not overwritten.
+        filed_matches = (orch.items_filed + orch.items_gated) == (
             orch.items_new + orch.items_updated
         )
         anomalies = []

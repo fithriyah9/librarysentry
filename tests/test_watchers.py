@@ -224,7 +224,9 @@ class TestOrchestratorObserve(unittest.TestCase):
             self.assertEqual(saw["detail"]["source"], "docs")
             self.assertTrue(saw["detail"]["item_id"])
             screened = [e for e in events if e["event"] == "item_screened"][0]
-            self.assertEqual(screened["detail"]["verdict"], "pending_firewall_h14")
+            # Was "pending_firewall_h14" while the firewall was a stub;
+            # since H14-H20 the benign fixture gets the real verdict.
+            self.assertEqual(screened["detail"]["verdict"], "allow")
 
     def test_item_cap_is_enforced_across_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:

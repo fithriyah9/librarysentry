@@ -39,7 +39,9 @@ reset it to base, and a near deadline clamps it to 300s. A VERIFY
 ``parse_anomaly`` outcome (content fingerprint changed, zero items
 parsed, historically chatty source) costs health like a failure but
 never touches the failure streak — the source answered; its format
-moved.
+moved. An ``offline`` outcome (the loop's simultaneous-failure rule:
+≥80% of a cycle's remote checks failed together, so the host network
+is blamed, not the sources) touches nothing but the retry time.
 """
 
 from __future__ import annotations
@@ -307,9 +309,11 @@ def reflect_outcome(
 ) -> SourceState:
     """REFLECT: fold one ACT outcome into the source's state.
 
-    The ONLY place source state mutates. ``outcome`` is "ok", "error" or
+    The ONLY place source state mutates. ``outcome`` is "ok", "error",
     "parse_anomaly" (VERIFY's verdict: the source answered but its items
-    silently vanished — health cost, no failure streak).
+    silently vanished — health cost, no failure streak), or "offline"
+    (the loop's outage rule decided the failure was the host network's,
+    not this source's — no health, streak or circuit effect at all).
     """
     cfg = cfg or PlannerConfig()
     state.total_checks += 1
@@ -359,6 +363,15 @@ def reflect_outcome(
     elif outcome == "parse_anomaly":
         state.health = max(0.0, state.health - cfg.health_failure_delta)
         state.last_error = error or "parse anomaly"
+    elif outcome == "offline":
+        # Outage isolation, decided by the loop's REFLECT ratio rule
+        # (>=80% of the cycle's remote checks failed together): the
+        # source did not fail — the network did. No health delta, no
+        # failure streak, no circuit movement; just a short retry.
+        state.last_error = error or "host network outage (inferred)"
+        state.next_check_at = _iso(
+            now + timedelta(seconds=cfg.offline_retry_seconds)
+        )
     else:  # error
         state.last_error = error
         if action == "escalate":

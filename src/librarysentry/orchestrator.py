@@ -9,13 +9,15 @@ One run = ordered phases. The loop is deliberately boring:
 3. Every observation, decision, tool call and result goes to the trace.
 
 Phase status: ``watch`` (OBSERVE) and ``fetch`` landed in H2–H8;
-``dedupe`` / ``file`` / ``brief`` land here in H8–H14 — dedupe classifies
+``dedupe`` / ``file`` / ``brief`` landed in H8–H14 — dedupe classifies
 every item against the SQLite store (new / duplicate / updated), extracts
 deadlines, files new and updated items as Markdown notes, and compiles
-the reading brief. ``firewall`` lands in H14–H20; until then it traces
-``phase_pending`` with the block that owns it, so a trace never pretends
-work happened that did not. The loop, the switch checks and the trace
-are real; the phases fill in around them.
+the reading brief. ``firewall`` landed in H14–H20: every collected item
+is classified (allow / quarantine / reject, with traced reasons) before
+dedupe may touch it, note writes pass the policy engine, and a
+:class:`~librarysentry.monitor.StatusWriter` keeps
+``runtime/status.json`` current at every phase change. The loop, the
+switch checks and the trace are real; the phases fill in around them.
 
 The orchestrator is also the autonomy loop's ACT step: the loop may pass
 a ``source_filter`` (only these sources are watched this cycle),
@@ -33,6 +35,9 @@ from pathlib import Path
 from . import archive as archive_mod
 from . import brief as brief_mod
 from . import deadlines as deadlines_mod
+from . import firewall as firewall_mod
+from . import monitor as monitor_mod
+from . import policy as policy_mod
 from . import watchers as watchers_mod
 from .config import Config, load_config
 from .fetch import MAX_ITEMS_PER_CYCLE, Fetcher
@@ -45,9 +50,7 @@ from .store import Store
 from .trace import TraceLogger
 
 PHASES = ("watch", "firewall", "fetch", "dedupe", "file", "brief")
-PHASE_OWNER = {
-    "firewall": "H14-H20",
-}
+PHASE_OWNER: dict[str, str] = {}
 
 
 class Orchestrator:
@@ -60,6 +63,7 @@ class Orchestrator:
         store: Store | None = None,
         source_filter: set[str] | None = None,
         escalated_sources: set[str] | None = None,
+        monitor: monitor_mod.StatusWriter | None = None,
     ) -> None:
         self.cfg = cfg
         self.trace = trace
@@ -93,6 +97,17 @@ class Orchestrator:
         # the autonomy loop's VERIFY (parse anomalies) and REFLECT (AIMD).
         self.source_fingerprints: dict[str, str] = {}
         self.fresh_by_source: dict[str, int] = {}
+        # H14-H20: firewall + policy outcomes, and the live monitor.
+        self.items_quarantined = 0
+        self.items_rejected = 0
+        self.items_gated = 0
+        self.items_policy_denied = 0
+        self._prev_hashes: dict[str, str | None] = {}
+        self.monitor = monitor if monitor is not None else monitor_mod.StatusWriter(
+            monitor_mod.runtime_dir_for(cfg.trace_dir),
+            run_id=trace.run_id,
+            switch=switch,
+        )
 
     def _tool_call(self, name: str, args: dict, fn, *fargs, **fkwargs):
         """Execute one tool call under the kill switch, with full tracing."""
@@ -113,8 +128,10 @@ class Orchestrator:
     def _phase(self, name: str) -> None:
         self.switch.check()
         self.trace.log("phase_start", {"phase": name})
+        self.monitor.update(state="running", phase=name)
         impl = {
             "watch": self._phase_watch,
+            "firewall": self._phase_firewall,
             "fetch": self._phase_fetch,
             "dedupe": self._phase_dedupe,
             "file": self._phase_file,
@@ -127,9 +144,10 @@ class Orchestrator:
             # so the trace never pretends work happened that did not.
             self.trace.log(
                 "phase_pending",
-                {"phase": name, "owner_block": PHASE_OWNER[name]},
+                {"phase": name, "owner_block": PHASE_OWNER.get(name, "?")},
             )
         self.trace.log("phase_end", {"phase": name})
+        self.monitor.update(phase=None, counts=self._counts())
 
     def _phase_watch(self) -> None:
         """OBSERVE: check every enabled source, trace every item seen."""
@@ -180,9 +198,11 @@ class Orchestrator:
                         "error": f"{type(exc).__name__}: {exc}",
                     },
                 )
+                self.monitor.update(sources={source.name: "error"})
                 continue
             self.sources_checked += 1
             self.source_outcomes[source.name] = "ok"
+            self.monitor.update(sources={source.name: "ok"})
             if watcher.raw_fingerprint is not None:
                 self.source_fingerprints[source.name] = watcher.raw_fingerprint
             for note in watcher.notes:
@@ -215,6 +235,63 @@ class Orchestrator:
                     {"item_id": item.item_id, "verdict": verdict},
                 )
 
+    def _counts(self) -> dict:
+        return {
+            "items_seen": self.items_seen,
+            "sources_checked": self.sources_checked,
+            "sources_failed": self.sources_failed,
+            "items_new": self.items_new,
+            "items_duplicate": self.items_duplicate,
+            "items_updated": self.items_updated,
+            "items_filed": self.items_filed,
+            "items_quarantined": self.items_quarantined,
+            "items_rejected": self.items_rejected,
+            "items_gated": self.items_gated,
+            "deadlines_found": self.deadlines_found,
+        }
+
+    def _phase_firewall(self) -> None:
+        """FIREWALL: classify every collected item before it is used.
+
+        - allow → flows on to dedupe/file/brief (still untrusted data).
+        - quarantine → filed separately under library/quarantine/,
+          clearly marked; never stored, never deadline-extracted, never
+          briefed. The agent does not act on it; a human may review it.
+        - reject → not filed anywhere; the trace is the only record.
+
+        Every verdict is traced with its risk score, flags and reasons.
+        """
+        now = datetime.now(timezone.utc)
+        stamp = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        allowed: list[watchers_mod.Item] = []
+        for item in self.items:
+            self.switch.check()
+            result = firewall_mod.classify_detail(item.as_dict())
+            detail = {"item_id": item.item_id, "source": item.source,
+                      **result.as_dict()}
+            if result.verdict == "allow":
+                allowed.append(item)
+                self.trace.log("firewall_verdict", detail)
+            elif result.verdict == "quarantine":
+                path = archive_mod.file_quarantined(
+                    item, self.cfg.library_dir, result.as_dict(), stamp
+                )
+                self.items_quarantined += 1
+                detail["quarantine_path"] = str(path)
+                self.trace.log("firewall_verdict", detail)
+                self.trace.log(
+                    "item_quarantined",
+                    {"item_id": item.item_id, "path": str(path)},
+                )
+            else:  # reject
+                self.items_rejected += 1
+                self.trace.log("firewall_verdict", detail)
+                self.trace.log(
+                    "item_rejected",
+                    {"item_id": item.item_id, "source": item.source},
+                )
+        self.items = allowed
+
     def _phase_fetch(self) -> None:
         """FETCH: fetching happens inside the watchers, through the fetch
         layer; this phase reports what that layer actually did this run."""
@@ -246,6 +323,10 @@ class Orchestrator:
             escalated = item.source in self.escalated_sources
             if escalated:
                 escalated_seen.add(item.source)
+            existing = self.store.get_item(item.item_id)
+            self._prev_hashes[item.item_id] = (
+                existing["content_hash"] if existing else None
+            )
             classification = self.store.classify(item)
             self.trace.log(
                 f"item_{classification}",
@@ -294,11 +375,79 @@ class Orchestrator:
             )
 
     def _phase_file(self) -> None:
-        """FILE: archive each fresh item as a Markdown note."""
+        """FILE: archive each fresh item as a Markdown note.
+
+        Every write passes the policy engine first:
+
+        - ``file_item`` — the per-run cap; past it, items are denied and
+          left for the next run.
+        - ``write_note`` — overwriting a note whose on-disk hash differs
+          from the hash the store recorded for it is GATED (the file
+          changed outside the agent; clobbering a human edit is
+          irreversible). An unattended run has no operator to confirm,
+          so a gated write is skipped and traced, never forced.
+        """
         now = datetime.now(timezone.utc)
         stamp = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        notes_dir = self.cfg.library_dir / "notes"
         for item in self.fresh_items:
             self.switch.check()
+            cap_decision = policy_mod.evaluate(
+                "file_item",
+                {"filed_so_far": self.items_filed + self.items_gated,
+                 "cap": self.cfg.max_items_per_run},
+            )
+            if cap_decision.verdict == "deny":
+                self.items_policy_denied += 1
+                self.trace.log(
+                    "policy_decision",
+                    {"action": "file_item", "item_id": item.item_id,
+                     **cap_decision.as_dict()},
+                )
+                continue
+            target = notes_dir / archive_mod.note_filename(item)
+            write_decision = policy_mod.evaluate(
+                "write_note",
+                {
+                    "library_dir": self.cfg.library_dir,
+                    "target": target,
+                    "exists": target.exists(),
+                    "disk_content_hash": (
+                        archive_mod.note_content_hash(target)
+                        if target.exists() else None
+                    ),
+                    "expected_content_hash": self._prev_hashes.get(item.item_id),
+                    "new_content_hash": item.content_hash,
+                },
+            )
+            self.trace.log(
+                "policy_decision",
+                {"action": "write_note", "item_id": item.item_id,
+                 "path": str(target), **write_decision.as_dict()},
+            )
+            if write_decision.verdict == "gate":
+                self.items_gated += 1
+                self.trace.log(
+                    "item_gated",
+                    {"item_id": item.item_id, "path": str(target),
+                     "rule": write_decision.rule,
+                     "reason": write_decision.reason},
+                )
+                continue
+            if write_decision.verdict == "deny":
+                # already_filed: the note on disk already holds exactly
+                # this content — count it as filed, write nothing.
+                if write_decision.rule == "already_filed":
+                    self.store.set_archive_path(item.item_id, str(target))
+                    self.items_filed += 1
+                    self.trace.log(
+                        "item_filed",
+                        {"item_id": item.item_id, "path": str(target),
+                         "note": "already on disk with identical content"},
+                    )
+                else:
+                    self.items_policy_denied += 1
+                continue
             stored = self.store.get_item(item.item_id) or {}
             first_seen = stored.get("first_seen", stamp)
             updated = stamp if stored.get("last_changed") != first_seen else None
@@ -345,7 +494,9 @@ class Orchestrator:
                 "stopped",
                 {"at": "run_start", "reason": meta.get("reason"), "source": meta.get("source")},
             )
+            self.monitor.update(state="refused: STOP is set")
             return "refused: STOP is set"
+        self.monitor.update(state="running", phase=None)
         self.trace.log(
             "run_config",
             {
@@ -365,6 +516,7 @@ class Orchestrator:
                 "stopped",
                 {"at": "mid_run", "reason": str(exc), "cancelled_pending": cancelled},
             )
+            self.monitor.update(state="stopped", counts=self._counts())
             return "stopped"
         self.trace.log(
             "run_summary",
@@ -376,10 +528,15 @@ class Orchestrator:
                 "items_duplicate": self.items_duplicate,
                 "items_updated": self.items_updated,
                 "items_filed": self.items_filed,
+                "items_quarantined": self.items_quarantined,
+                "items_rejected": self.items_rejected,
+                "items_gated": self.items_gated,
+                "items_policy_denied": self.items_policy_denied,
                 "deadlines_found": self.deadlines_found,
                 "brief_path": self.brief_path,
             },
         )
+        self.monitor.update(state="completed", counts=self._counts())
         return "completed"
 
 
