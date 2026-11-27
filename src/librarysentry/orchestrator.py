@@ -37,8 +37,10 @@ from . import archive as archive_mod
 from . import brief as brief_mod
 from . import deadlines as deadlines_mod
 from . import firewall as firewall_mod
+from . import keenable as keenable_mod
 from . import monitor as monitor_mod
 from . import policy as policy_mod
+from . import relevance as relevance_mod
 from . import watchers as watchers_mod
 from .config import Config, load_config
 from .fetch import MAX_ITEMS_PER_CYCLE, Fetcher
@@ -66,6 +68,7 @@ class Orchestrator:
         source_filter: set[str] | None = None,
         escalated_sources: set[str] | None = None,
         monitor: monitor_mod.StatusWriter | None = None,
+        extra_items: list | None = None,
     ) -> None:
         self.cfg = cfg
         self.trace = trace
@@ -76,7 +79,10 @@ class Orchestrator:
         # Collected items, kept for the dedupe/file/brief phases.
         # Watchers report what exists now; deciding what is new is dedupe's
         # job, plugged in against item.item_id / item.content_hash.
-        self.items: list[watchers_mod.Item] = []
+        # extra_items (H20-H26) are the autonomy loop's goal discoveries:
+        # already fetched under the guards by the goal worker, they enter
+        # the SAME firewall/dedupe/file pipeline as watched items.
+        self.items: list[watchers_mod.Item] = list(extra_items or [])
         self.sources_checked = 0
         self.sources_failed = 0
         self._fetcher: Fetcher | None = None
@@ -105,6 +111,9 @@ class Orchestrator:
         self.items_sanitized = 0
         self.items_gated = 0
         self.items_policy_denied = 0
+        # H20-H26: per-source best BM25 topic score this run (REFLECT's
+        # topic yield) — only populated when topics are configured.
+        self.topic_yield_by_source: dict[str, float] = {}
         self.monitor = monitor if monitor is not None else monitor_mod.StatusWriter(
             monitor_mod.runtime_dir_for(cfg.trace_dir),
             run_id=trace.run_id,
@@ -236,6 +245,28 @@ class Orchestrator:
                     "item_screened",
                     {"item_id": item.item_id, "verdict": verdict},
                 )
+            if source.kind == "web" and collected:
+                self._snapshot_web_page(source, collected[0])
+
+    def _snapshot_web_page(self, source, item) -> None:
+        """H20-H26 semantic diff: compare the page's clean text with
+        the stored snapshot; a change is traced with its actual delta
+        lines and queued for the brief. The snapshot then advances —
+        a change is reported once, not every cycle."""
+        clean = item.content
+        old = self.store.get_page_snapshot(source.name)
+        if old is not None and old != clean:
+            diff = watchers_mod.diff_snapshots(old, clean)
+            self.trace.log(
+                "page_changed",
+                {"source": source.name, "title": item.title, **diff},
+            )
+            self.store.add_pending_page_change(
+                {"source": source.name, "title": item.title,
+                 "link": item.link, **diff}
+            )
+        if old != clean:
+            self.store.set_page_snapshot(source.name, clean)
 
     def _counts(self) -> dict:
         return {
@@ -334,8 +365,29 @@ class Orchestrator:
         now = datetime.now(timezone.utc)
         today = now.date()
         escalated_seen: set[str] = set()
+        # H20-H26: BM25 topic scoring against the store's corpus stats.
+        # Scores ride along into record_item and the loop's REFLECT.
+        scorer = None
+        if self.cfg.topics:
+            terms = [t for topic in self.cfg.topics for t in topic.terms()]
+            df, n_docs, avgdl = self.store.corpus_stats(terms)
+            scorer = relevance_mod.BM25Scorer(df, n_docs, avgdl)
         for item in self.items:
             self.switch.check()
+            if scorer is not None:
+                scores = relevance_mod.score_item(
+                    scorer, self.cfg.topics, item.title, item.content
+                )
+                item.meta["topic_scores"] = scores
+                best = relevance_mod.best_score(scores)
+                self.topic_yield_by_source[item.source] = max(
+                    best, self.topic_yield_by_source.get(item.source, 0.0)
+                )
+                self.trace.log(
+                    "item_relevance",
+                    {"item_id": item.item_id, "source": item.source,
+                     "scores": scores, "best": best},
+                )
             escalated = item.source in self.escalated_sources
             if escalated:
                 escalated_seen.add(item.source)
@@ -362,7 +414,11 @@ class Orchestrator:
                 self.fresh_by_source[item.source] = (
                     self.fresh_by_source.get(item.source, 0) + 1
                 )
-                self.store.record_item(item, classification, now)
+                self.store.record_item(
+                    item, classification, now,
+                    topic_scores=item.meta.get("topic_scores"),
+                    origin=item.meta.get("origin", "watch"),
+                )
                 self.fresh_items.append(item)
             records = deadlines_mod.extract(
                 item.content, today=today, deep=escalated
@@ -489,7 +545,8 @@ class Orchestrator:
     def _phase_brief(self) -> None:
         """BRIEF: compile the daily reading brief from the store."""
         path, stats = brief_mod.build_brief(
-            self.store, self.cfg.library_dir, datetime.now(timezone.utc)
+            self.store, self.cfg.library_dir, datetime.now(timezone.utc),
+            topics=self.cfg.topics,
         )
         self.brief_path = str(path)
         self.brief_stats = stats
@@ -530,6 +587,8 @@ class Orchestrator:
                 "llm_enabled": self.cfg.llm_enabled,
                 "sources": [s.name for s in self.cfg.sources if s.enabled],
                 "allowlist_hosts": self.cfg.allowlist_hosts,
+                "topics": [t.name for t in self.cfg.topics],
+                "keenable_mode": keenable_mod.mode_label(),
             },
         )
         # Preemptive kill switch: a watchdog polls the triggers every
@@ -620,4 +679,5 @@ def run_once(
         raise
     trace.close(outcome)
     print(f"run {outcome} — trace: {trace.path}")
+    print(f"discovery adapter: {keenable_mod.mode_label()}")
     return {"completed": 0, "stopped": 2}.get(outcome, 3)

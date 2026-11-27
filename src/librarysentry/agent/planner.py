@@ -70,6 +70,13 @@ class PlannerConfig:
     max_fetches_per_cycle: int = 8
     health_failure_delta: float = 0.15
     health_success_delta: float = 0.1
+    # H20-H26 topic yield (relevance.py): a check whose best BM25 topic
+    # score clears the threshold marks the source a reliable producer
+    # (priority boost); five consecutive zero-relevance yields throttle
+    # it. Inert when no topics are configured (yields stay None).
+    topic_relevance_threshold: float = 1.0
+    topic_boost_priority: float = 25.0
+    topic_zero_yield_limit: int = 5
 
 
 @dataclass
@@ -131,7 +138,42 @@ def _deadline_near(hours_until: float | None, cfg: PlannerConfig) -> bool:
 
 def plan_source(inp: PlanInput, now: datetime,
                 cfg: PlannerConfig | None = None) -> Decision:
-    """PLAN for one source. Pure: same inputs, same decision."""
+    """PLAN for one source. Pure: same inputs, same decision.
+
+    Wraps the transport planner with the H20-H26 topic-yield memory:
+    a source REFLECT marked as a reliable topic producer gets a
+    priority boost (HIGH_TOPIC_YIELD_BM25) on its fetch decisions; a
+    throttled source (5 consecutive zero-relevance yields) is demoted
+    (LOW_TOPIC_YIELD_DEMOTION). Both flags are inert unless topics are
+    configured and yields have actually been recorded.
+    """
+    cfg = cfg or PlannerConfig()
+    decision = _plan_source_raw(inp, now, cfg)
+    state = inp.state
+    if decision.should_check and decision.action != "probe":
+        if getattr(state, "topic_boost", False):
+            decision = replace(
+                decision,
+                priority=decision.priority + cfg.topic_boost_priority,
+                reason=decision.reason
+                + " Topic-yield boost: this source reliably produces"
+                  " on-topic items (HIGH_TOPIC_YIELD_BM25).",
+            )
+        if getattr(state, "topic_throttled", False) \
+                and decision.action == "check":
+            decision = replace(
+                decision,
+                priority=round(decision.priority * 0.5, 2),
+                reason=decision.reason
+                + " Demoted: 5 consecutive zero-relevance yields"
+                  " (LOW_TOPIC_YIELD_DEMOTION).",
+            )
+    return decision
+
+
+def _plan_source_raw(inp: PlanInput, now: datetime,
+                     cfg: PlannerConfig | None = None) -> Decision:
+    """PLAN for one source (transport state only). Pure."""
     cfg = cfg or PlannerConfig()
     state = inp.state
     source = inp.source
@@ -306,6 +348,7 @@ def reflect_outcome(
     novel_items: int = 0,
     items_seen: int = 0,
     deadline_near: bool = False,
+    topic_yield: float | None = None,
 ) -> SourceState:
     """REFLECT: fold one ACT outcome into the source's state.
 
@@ -332,6 +375,21 @@ def reflect_outcome(
     if outcome == "ok":
         state.health = min(1.0, state.health + cfg.health_success_delta)
         state.last_error = None
+        # H20-H26 topic yield: fold this check's best BM25 topic score
+        # into the source's producer memory. A relevant yield marks a
+        # reliable producer (boost) and clears any throttle; a
+        # zero-relevance yield grows the streak toward throttling.
+        if topic_yield is not None:
+            state.last_topic_yield = topic_yield
+            if topic_yield >= cfg.topic_relevance_threshold:
+                state.topic_boost = True
+                state.topic_throttled = False
+                state.topic_yield_streak = 0
+            elif topic_yield <= 0.05:
+                state.topic_yield_streak += 1
+                if state.topic_yield_streak >= cfg.topic_zero_yield_limit:
+                    state.topic_throttled = True
+                    state.topic_boost = False
         if state.circuit_state == "OPEN":
             # The probe passed; one more verified success closes it.
             state.circuit_state = "HALF_OPEN"

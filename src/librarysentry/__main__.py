@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from librarysentry import __version__  # noqa: E402
+from librarysentry import keenable as keenable_mod  # noqa: E402
 from librarysentry import monitor as monitor_mod  # noqa: E402
 from librarysentry.agent.loop import run_cycles  # noqa: E402
 from librarysentry.config import load_config  # noqa: E402
@@ -103,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"autonomy loop {summary['outcome']} — "
                 f"{len(summary['cycles'])} cycle(s), trace: {summary['trace']}"
             )
+            print(f"discovery adapter: {keenable_mod.mode_label()}")
             return {"completed": 0, "stopped": 2}.get(summary["outcome"], 3)
         return run_once(args.config, demo_slow_seconds=args.demo_slow)
     if args.command == "stop":

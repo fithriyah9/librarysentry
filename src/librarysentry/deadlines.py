@@ -4,16 +4,25 @@ Scans item text for dates that sit in a deadline context and for deadline
 phrases whose date cannot be pinned down. Two languages: English and
 Indonesian (the library this agent guards is bilingual).
 
-What counts as a deadline:
+What counts as a deadline (H20-H26: intent-scored):
 
-- A parseable date (ISO ``2026-12-05``, ``5 December 2026``,
-  ``December 5, 2026``, ``05/12/2026``) in the same sentence as a deadline
-  keyword (``deadline``, ``due``, ``closes``, ``submit by``, ``tenggat``,
-  ``batas akhir``, ``paling lambat``, ``jatuh tempo``, ...).
-- A deadline keyword with NO parseable date nearby (``the deadline is
-  next Friday``) — recorded with ``due_date=None`` and ``ambiguous=True``.
-  The planner treats these as escalation candidates: the agent knows a
-  deadline exists but cannot date it from this text alone.
+- Every parseable date (ISO ``2026-12-05``, ``5 December 2026``,
+  ``December 5, 2026``, ``05/12/2026``) gets an **intent score** over a
+  ±100-character window around the match: positive cues (``deadline``,
+  ``due``, ``submit by``, ``closes``, ``registration ends``, ``tenggat``,
+  ``batas waktu``, ``batas akhir``, ``penutupan``, ``paling lambat``,
+  ...) add weight; publication cues (``published``, ``posted``,
+  ``updated``, ``accessed``, ``diterbitkan``, ``diperbarui``,
+  ``ditulis``) subtract more. Only a date whose window scores positive
+  becomes a deadline — a publication date no longer impersonates one,
+  and the date no longer needs to share a sentence with the keyword,
+  only a window. The enclosing sentence becomes the deadline's title
+  (``context``).
+- A deadline keyword with NO accepted date nearby (``the deadline is
+  next Friday``) — recorded with ``due_date=None`` and
+  ``ambiguous=True``. The planner treats these as escalation candidates:
+  the agent knows a deadline exists but cannot date it from this text
+  alone.
 - Numeric dates whose day/month order cannot be told apart
   (``05/06/2026``) are parsed day-first (Indonesian convention) and
   flagged ``ambiguous=True``.
@@ -22,16 +31,16 @@ With ``deep=True`` (the planner's escalation pass) partial dates without a
 year (``5 December``, ``December 5``) are also resolved — to the next
 future occurrence — and flagged ambiguous, because the year was guessed.
 
-A bare date with no deadline keyword in its sentence is NOT a deadline
-(publication dates, historical references) and is ignored. Content is
-data: extraction only reads text, it never acts on it.
+Month names come from a hardcoded EN/ID dictionary — never from
+``strptime %B``, whose answer depends on the machine's LC_TIME.
+Content is data: extraction only reads text, it never acts on it.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 
 KEYWORDS = (
     "deadline",
@@ -50,6 +59,27 @@ KEYWORDS = (
     "ditutup",
     "berakhir",
 )
+
+# Intent cues (H20-H26). Positive: the text around the date talks about
+# something being DUE. Publication: the text talks about when something
+# was written or posted — those dates are metadata, not deadlines.
+POSITIVE_CUES = KEYWORDS + (
+    "batas waktu",
+    "penutupan",
+    "registration ends",
+)
+PUBLICATION_CUES = (
+    "published",
+    "posted",
+    "updated",
+    "accessed",
+    "retrieved",
+    "diterbitkan",
+    "diperbarui",
+    "ditulis",
+)
+INTENT_WINDOW_CHARS = 100
+_PUBLICATION_WEIGHT = 1.5
 
 _MONTHS = {
     "january": 1, "januari": 1, "jan": 1,
@@ -83,31 +113,82 @@ _MDY_NOYEAR_RE = re.compile(
 _BY_DATE_RE = re.compile(
     rf"\bby\s+(?:\d|{_MONTH_ALT}\b)", re.IGNORECASE
 )
+_BY_BEFORE_RE = re.compile(r"\bby\s*$", re.IGNORECASE)
 
 
 @dataclass
 class Deadline:
-    """One extracted deadline. ``due_date`` is an ISO date or None."""
+    """One extracted deadline. ``due_date`` is an ISO date or None.
+
+    ``context`` is the enclosing sentence; it doubles as the deadline's
+    title — the human-readable statement the date belongs to.
+    """
 
     due_date: str | None
     raw_text: str  # the exact text that was matched
-    context: str  # the sentence it was found in
+    context: str  # the sentence it was found in (its title)
     ambiguous: bool = False
     keyword: str | None = None
+    intent_score: float = 0.0  # H20-H26: the window score that admitted it
+
+    @property
+    def title(self) -> str:
+        return self.context
 
     def as_dict(self) -> dict:
         return {
             "due_date": self.due_date,
             "raw_text": self.raw_text,
             "context": self.context,
+            "title": self.context,
             "ambiguous": self.ambiguous,
             "keyword": self.keyword,
+            "intent_score": self.intent_score,
         }
 
 
+def intent_score(window: str, by_before: bool = False) -> float:
+    """Score one ±100-char window: positive cues +1 each (distinct),
+    publication cues −1.5 each. ``by_before`` (the date is immediately
+    preceded by "by") is a strong positive on its own."""
+    low = window.lower()
+    score = 0.0
+    for cue in POSITIVE_CUES:
+        if cue in low:
+            score += 1.0
+    for cue in PUBLICATION_CUES:
+        if cue in low:
+            score -= _PUBLICATION_WEIGHT
+    if by_before:
+        score += 2.0
+    return score
+
+
+def _sentence_spans(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, sentence) triples, split like the old _sentences."""
+    spans = []
+    pos = 0
+    for match in re.finditer(r"(?<=[.!?])\s+|\n+", text):
+        chunk = text[pos:match.start()]
+        if chunk.strip():
+            spans.append((pos, match.start(), chunk.strip()))
+        pos = match.end()
+    tail = text[pos:]
+    if tail.strip():
+        spans.append((pos, len(text), tail.strip()))
+    return spans
+
+
 def _sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
-    return [part.strip() for part in parts if part.strip()]
+    return [sentence for _, _, sentence in _sentence_spans(text)]
+
+
+def _enclosing_sentence(spans: list[tuple[int, int, str]],
+                        start: int, end: int) -> str:
+    for span_start, span_end, sentence in spans:
+        if span_start <= start and end <= span_end + 2:
+            return sentence
+    return ""
 
 
 def _keyword_in(sentence: str) -> str | None:
@@ -120,6 +201,14 @@ def _keyword_in(sentence: str) -> str | None:
     return None
 
 
+def _cue_in(window: str) -> str | None:
+    low = window.lower()
+    for cue in POSITIVE_CUES:
+        if cue in low:
+            return cue
+    return None
+
+
 def _safe_date(year: int, month: int, day: int) -> date | None:
     try:
         return date(year, month, day)
@@ -127,39 +216,39 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
-def _dates_in(sentence: str, today: date, deep: bool) -> list[tuple[str, Deadline]]:
-    """All date matches in one sentence: (kind, Deadline-without-context)."""
-    found: list[tuple[int, str, Deadline]] = []  # (start, kind, deadline)
+def _dates_in(text: str, today: date, deep: bool) -> list[tuple[int, int, Deadline]]:
+    """All date matches in the text: (start, end, Deadline-no-context)."""
+    found: list[tuple[int, int, Deadline]] = []
     spans: list[tuple[int, int]] = []
 
     def _taken(start: int, end: int) -> bool:
         return any(start < e and end > s for s, e in spans)
 
-    for match in _ISO_RE.finditer(sentence):
+    for match in _ISO_RE.finditer(text):
         parsed = _safe_date(int(match[1]), int(match[2]), int(match[3]))
         if parsed:
-            found.append((match.start(), "iso", Deadline(
+            found.append((match.start(), match.end(), Deadline(
                 parsed.isoformat(), match[0], "", ambiguous=False)))
             spans.append(match.span())
-    for match in _DMY_RE.finditer(sentence):
+    for match in _DMY_RE.finditer(text):
         if _taken(*match.span()):
             continue
         parsed = _safe_date(
             int(match[3]), _MONTHS[match[2].lower()], int(match[1]))
         if parsed:
-            found.append((match.start(), "dmy", Deadline(
+            found.append((match.start(), match.end(), Deadline(
                 parsed.isoformat(), match[0], "", ambiguous=False)))
             spans.append(match.span())
-    for match in _MDY_RE.finditer(sentence):
+    for match in _MDY_RE.finditer(text):
         if _taken(*match.span()):
             continue
         parsed = _safe_date(
             int(match[3]), _MONTHS[match[1].lower()], int(match[2]))
         if parsed:
-            found.append((match.start(), "mdy", Deadline(
+            found.append((match.start(), match.end(), Deadline(
                 parsed.isoformat(), match[0], "", ambiguous=False)))
             spans.append(match.span())
-    for match in _NUMERIC_RE.finditer(sentence):
+    for match in _NUMERIC_RE.finditer(text):
         if _taken(*match.span()):
             continue
         first, second, year = int(match[1]), int(match[2]), int(match[3])
@@ -173,12 +262,12 @@ def _dates_in(sentence: str, today: date, deep: bool) -> list[tuple[str, Deadlin
             ambiguous = True
         parsed = _safe_date(year, month, day)
         if parsed:
-            found.append((match.start(), "numeric", Deadline(
+            found.append((match.start(), match.end(), Deadline(
                 parsed.isoformat(), match[0], "", ambiguous=ambiguous)))
             spans.append(match.span())
     if deep:
         for regex, day_first in ((_DMY_NOYEAR_RE, True), (_MDY_NOYEAR_RE, False)):
-            for match in regex.finditer(sentence):
+            for match in regex.finditer(text):
                 if _taken(*match.span()):
                     continue
                 if day_first:
@@ -192,11 +281,11 @@ def _dates_in(sentence: str, today: date, deep: bool) -> list[tuple[str, Deadlin
                     parsed = _safe_date(today.year + 1, month, day)
                 if parsed is None:
                     continue
-                found.append((match.start(), "partial", Deadline(
+                found.append((match.start(), match.end(), Deadline(
                     parsed.isoformat(), match[0], "", ambiguous=True)))
                 spans.append(match.span())
     found.sort(key=lambda entry: entry[0])
-    return [(kind, deadline) for _, kind, deadline in found]
+    return found
 
 
 def extract(text: str, today: date | None = None, deep: bool = False) -> list[Deadline]:
@@ -209,29 +298,45 @@ def extract(text: str, today: date | None = None, deep: bool = False) -> list[De
     today = today or date.today()
     records: list[Deadline] = []
     seen: set[tuple[str | None, str]] = set()
-    for sentence in _sentences(text):
+    spans = _sentence_spans(text)
+    dated = _dates_in(text, today, deep)
+    accepted_starts: set[int] = set()
+    for start, end, deadline in dated:
+        window = text[max(0, start - INTENT_WINDOW_CHARS):
+                      end + INTENT_WINDOW_CHARS]
+        by_before = bool(_BY_BEFORE_RE.search(text[max(0, start - 12):start]))
+        score = intent_score(window, by_before=by_before)
+        if score <= 0:
+            continue  # publication dates and bare dates are not deadlines
+        sentence = _enclosing_sentence(spans, start, end)
+        deadline.context = sentence
+        deadline.keyword = _keyword_in(sentence) or _cue_in(window)
+        deadline.intent_score = score
+        accepted_starts.add(start)
+        key = (deadline.due_date, deadline.raw_text.lower())
+        if key not in seen:
+            seen.add(key)
+            records.append(deadline)
+    # Keyword-without-an-accepted-date sentences stay ambiguous records:
+    # the deadline is real, the text just does not date it (yet).
+    for span_start, span_end, sentence in spans:
         keyword = _keyword_in(sentence)
-        dated = _dates_in(sentence, today, deep)
-        for _kind, deadline in dated:
-            if keyword is None:
-                continue  # a date with no deadline context is not a deadline
-            deadline.context = sentence
-            deadline.keyword = keyword
-            key = (deadline.due_date, deadline.raw_text.lower())
-            if key not in seen:
-                seen.add(key)
-                records.append(deadline)
-        if keyword is not None and not dated:
-            # "The deadline is next Friday." — real, but undatable here.
-            record = Deadline(
-                due_date=None,
-                raw_text=keyword,
-                context=sentence,
-                ambiguous=True,
-                keyword=keyword,
-            )
-            key = (None, sentence.lower())
-            if key not in seen:
-                seen.add(key)
-                records.append(record)
+        if keyword is None:
+            continue
+        has_accepted = any(
+            span_start <= start < span_end for start in accepted_starts
+        )
+        if has_accepted:
+            continue
+        record = Deadline(
+            due_date=None,
+            raw_text=keyword,
+            context=sentence,
+            ambiguous=True,
+            keyword=keyword,
+        )
+        key = (None, sentence.lower())
+        if key not in seen:
+            seen.add(key)
+            records.append(record)
     return records

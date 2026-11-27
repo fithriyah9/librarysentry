@@ -23,6 +23,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import keenable as keenable_mod
+
 STATUS_FILENAME = "status.json"
 
 COST_NOTE = "cost_usd: 0 — deterministic core, no LLM calls"
@@ -61,6 +63,7 @@ class StatusWriter:
             "counts": {},
             "kill_switch": {"stopped": False},
             "cost_note": COST_NOTE,
+            "keenable": keenable_mod.mode_label(),
             "started_at": _utcnow(),
             "updated_at": _utcnow(),
         }
@@ -171,6 +174,8 @@ def render(status: dict | None, events: list[dict],
             + (f" (reason={ks.get('reason')!r})" if ks.get("stopped") else "")
         )
         lines.append(f"  {status.get('cost_note', COST_NOTE)}")
+        if status.get("keenable"):
+            lines.append(f"  keenable: {status['keenable']}")
         lines.append(f"  updated: {status.get('updated_at')}")
         counts = status.get("counts") or {}
         if counts:

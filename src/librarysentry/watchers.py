@@ -262,6 +262,98 @@ def html_title(html: str) -> str:
     return " ".join(extractor.title.split())
 
 
+# --------------------------------------------------------------------------
+# Semantic scrub (H20-H26): web pages are reduced to their meaningful
+# text BEFORE anything hashes or diffs them. Chrome — script, style,
+# nav, footer, header, svg, noscript — comments and every attribute
+# (class, style, data-*, timestamps-in-attributes: the volatile parts
+# that change on every load without the page's meaning changing) are
+# dropped. What survives is one text line per block element, so two
+# snapshots can be diffed line by line and a brief can show the actual
+# delta ("deadline moved") instead of a bare "page changed".
+# --------------------------------------------------------------------------
+
+
+class _Scrubber(HTMLParser):
+    _SKIP = {"script", "style", "nav", "footer", "header", "svg", "noscript"}
+    _BLOCK = {
+        "p", "div", "li", "tr", "td", "th", "h1", "h2", "h3", "h4",
+        "h5", "h6", "br", "section", "article", "blockquote", "pre",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.lines: list[str] = []
+        self._buf = ""
+        self._skip_depth = 0
+        self._in_title = False
+
+    def _flush(self) -> None:
+        text = " ".join(self._buf.split())
+        if text:
+            self.lines.append(text)
+        self._buf = ""
+
+    def handle_starttag(self, tag, attrs):  # attrs dropped on purpose
+        if tag in self._SKIP:
+            self._skip_depth += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in self._BLOCK:
+            self._flush()
+
+    def handle_endtag(self, tag):
+        if tag in self._SKIP and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in self._BLOCK:
+            self._flush()
+
+    def handle_data(self, data):
+        if self._skip_depth:
+            return
+        if self._in_title:
+            self.title += data
+        else:
+            self._buf += data + " "
+
+    # handle_comment is deliberately not implemented: comments are
+    # dropped, never part of the page's clean text.
+
+
+def scrub_html(html: str) -> tuple[str, str]:
+    """(title, clean_text): the page's semantic text, line per block."""
+    scrubber = _Scrubber()
+    scrubber.feed(html)
+    scrubber.close()
+    scrubber._flush()
+    title = " ".join(scrubber.title.split())
+    return title, "\n".join(scrubber.lines)
+
+
+def diff_snapshots(old: str, new: str, max_lines: int = 20) -> dict:
+    """A compact unified-diff summary between two clean-text snapshots:
+    the added/removed lines (the actual delta), capped for the brief."""
+    import difflib
+
+    added: list[str] = []
+    removed: list[str] = []
+    for line in difflib.unified_diff(
+        old.splitlines(), new.splitlines(), lineterm="", n=0
+    ):
+        if line.startswith("+") and not line.startswith("+++"):
+            added.append(line[1:])
+        elif line.startswith("-") and not line.startswith("---"):
+            removed.append(line[1:])
+    return {
+        "added": added[:max_lines],
+        "removed": removed[:max_lines],
+        "truncated": len(added) > max_lines or len(removed) > max_lines,
+    }
+
+
 def _decode(body: bytes, content_type: str = "") -> str:
     charset = "utf-8"
     for part in content_type.split(";"):
@@ -347,13 +439,17 @@ class WebWatcher(BaseWatcher):
         result = self.fetcher.fetch(self.source.url)
         self.raw_fingerprint = hashlib.sha256(result.body).hexdigest()
         html = _decode(result.body, result.content_type)
-        title = html_title(html) or self.source.url
+        # H20-H26: the item's content is the SEMANTIC scrub of the page
+        # (chrome/comments/attributes gone), so the content hash — and
+        # the stored snapshot the brief diffs — track meaning, not the
+        # page's volatile markup.
+        title, clean_text = scrub_html(html)
         raw = {
             "id": self.source.url,
-            "title": title,
+            "title": title or self.source.url,
             "link": self.source.url,
             "published": None,
-            "content": html_to_text(html),
+            "content": clean_text,
         }
         return [
             self._make_item(
