@@ -1,5 +1,7 @@
-"""Tests for the autonomy loop: planner decisions, reflect, and a real
-3-cycle run whose decisions must differ across cycles. Fully offline.
+"""Tests for the autonomy loop: planner decisions (budget, circuit state
+machine, AIMD schedule, outage isolation, bounded escalation), reflect,
+and a real 3-cycle run whose decisions must differ across cycles.
+Fully offline.
 
 Run: python -m unittest discover -s tests -v
 """
@@ -15,7 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from librarysentry.agent.loop import AutonomyLoop
 from librarysentry.agent.planner import (
+    PlanInput,
     PlannerConfig,
+    plan_cycle,
     plan_source,
     reflect_outcome,
 )
@@ -29,85 +33,190 @@ FAST = PlannerConfig(
     backoff_cap_seconds=7200.0,
     circuit_failure_threshold=3,
     circuit_cooldown_seconds=900.0,
-    priority_window_days=7.0,
+    base_interval_seconds=0.0,
 )
 
 
 def plan(state, **kwargs):
     kwargs.setdefault("nearest_deadline_days", None)
-    kwargs.setdefault("pending_escalation", False)
-    return plan_source(state.source, state, NOW, cfg=FAST, **kwargs)
+    kwargs.setdefault("pending_escalations", 0)
+    return plan_source(
+        PlanInput(source=state.source, state=state, **kwargs), NOW, cfg=FAST
+    )
 
 
 class TestPlanner(unittest.TestCase):
     def test_never_checked_is_plain_check(self):
         decision = plan(SourceState(source="s"))
         self.assertEqual(decision.action, "check")
+        self.assertEqual(decision.code, "CHECK_NOW")
         self.assertIn("never checked", decision.reason)
 
     def test_backoff_skips(self):
         state = SourceState(
             source="s", consecutive_failures=1, total_checks=1,
+            last_check_at="2026-11-28T01:00:00Z",
             next_check_at="2026-11-28T03:00:00Z",
         )
         decision = plan(state)
         self.assertEqual(decision.action, "skip_backoff")
-        self.assertIn("backing off", decision.reason)
+        self.assertEqual(decision.code, "BACKOFF")
 
-    def test_circuit_open_skips_then_trials(self):
+    def test_wait_schedule_is_not_a_failure(self):
+        state = SourceState(
+            source="s", total_checks=1, last_check_at="2026-11-28T01:59:00Z",
+            current_interval_s=1800.0,
+        )
+        decision = plan(state)
+        self.assertEqual(decision.action, "wait_schedule")
+        self.assertEqual(decision.code, "WAIT_SCHEDULE")
+
+    def test_circuit_open_skips_then_probes_then_closes(self):
         state = SourceState(
             source="s", consecutive_failures=3, total_checks=3,
+            circuit_state="OPEN", circuit_trips=1,
             circuit_open_until="2026-11-28T03:00:00Z",
             next_check_at="2026-11-28T03:00:00Z",
         )
         self.assertEqual(plan(state).action, "skip_circuit_open")
-        later = plan_source(
-            "s", state, NOW + timedelta(hours=2),
-            nearest_deadline_days=None, pending_escalation=False, cfg=FAST,
+        probe = plan_source(
+            PlanInput(source="s", state=state, nearest_deadline_days=None,
+                      pending_escalations=0),
+            NOW + timedelta(hours=2), cfg=FAST,
         )
-        self.assertEqual(later.action, "check")
-        self.assertIn("trial check", later.reason)
+        self.assertEqual(probe.action, "probe")
+        # Probe succeeds -> HALF_OPEN; verification succeeds -> CLOSED.
+        state = reflect_outcome(state, "ok", NOW + timedelta(hours=2), cfg=FAST)
+        self.assertEqual(state.circuit_state, "HALF_OPEN")
+        verify_decision = plan(state)
+        self.assertEqual(verify_decision.code, "HALF_OPEN_VERIFY")
+        state = reflect_outcome(state, "ok", NOW + timedelta(hours=2), cfg=FAST)
+        self.assertEqual(state.circuit_state, "CLOSED")
+        self.assertEqual(state.circuit_trips, 0)
+        self.assertEqual(state.consecutive_failures, 0)
 
-    def test_escalation_overrides_backoff(self):
+    def test_half_open_failure_reopens_with_doubled_cooldown(self):
+        state = SourceState(
+            source="s", consecutive_failures=3, total_checks=4,
+            circuit_state="HALF_OPEN", circuit_trips=1,
+        )
+        state = reflect_outcome(state, "error", NOW, error="boom", cfg=FAST)
+        self.assertEqual(state.circuit_state, "OPEN")
+        self.assertEqual(state.circuit_trips, 2)
+        # Cooldown base 900 (FAST) x 2^(2-1) = 1800s.
+        self.assertEqual(state.circuit_open_until, "2026-11-28T02:30:00Z")
+
+    def test_escalation_overrides_backoff_and_is_bounded(self):
         state = SourceState(
             source="s", consecutive_failures=1, total_checks=1,
+            last_check_at="2026-11-28T01:00:00Z",
             next_check_at="2026-11-28T03:00:00Z",
         )
-        decision = plan(state, pending_escalation=True)
+        decision = plan(state, pending_escalations=2)
         self.assertEqual(decision.action, "escalate")
         self.assertTrue(decision.escalated)
+        self.assertEqual(decision.priority, 80.0 + state.health)
+        bounded = SourceState(
+            source="s", total_checks=1, escalation_attempts=2,
+            last_check_at="2026-11-28T01:00:00Z",
+        )
+        self.assertNotEqual(plan(bounded, pending_escalations=1).action, "escalate")
 
     def test_near_and_overdue_deadlines_prioritize(self):
-        state = SourceState(source="s", total_checks=1)
-        near = plan(state, nearest_deadline_days=3.0)
+        state = SourceState(source="s", total_checks=1,
+                            last_check_at="2026-11-28T01:00:00Z")
+        near = plan(state, nearest_deadline_days=1.0)
         self.assertEqual(near.action, "check_priority")
-        overdue = plan(state, nearest_deadline_days=-2.0)
+        self.assertEqual(near.code, "PRIORITY_BOOST")
+        overdue = plan(state, nearest_deadline_days=-0.02)  # ~30 min, in grace
         self.assertEqual(overdue.action, "check_priority")
         self.assertIn("OVERDUE", overdue.reason)
+        stale = plan(state, nearest_deadline_days=-2.0)  # past grace: no boost
+        self.assertEqual(stale.action, "check")
         far = plan(state, nearest_deadline_days=30.0)
         self.assertEqual(far.action, "check")
 
+    def test_offline_defers_remote_without_touching_local(self):
+        state = SourceState(source="s", total_checks=1,
+                            last_check_at="2026-11-28T01:00:00Z")
+        remote = plan(state, network_ok=False, is_remote=True)
+        self.assertEqual(remote.action, "skip_backoff")
+        self.assertEqual(remote.code, "NET_OFFLINE_DEFER")
+        local = plan(state, network_ok=False, is_remote=False)
+        self.assertEqual(local.action, "check")
+
+    def test_cycle_budget_defers_overflow(self):
+        inputs = [
+            PlanInput(source=f"s{n}", state=SourceState(source=f"s{n}"),
+                      nearest_deadline_days=None, pending_escalations=0)
+            for n in range(10)
+        ]
+        decisions = plan_cycle(inputs, NOW, cfg=FAST)
+        checks = [d for d in decisions if d.should_check]
+        deferred = [d for d in decisions if d.action == "defer_budget"]
+        self.assertEqual(len(checks), 8)
+        self.assertEqual(len(deferred), 2)
+        self.assertTrue(
+            all(d.code == "CYCLE_BUDGET_EXHAUSTED" for d in deferred)
+        )
+        # Equal priorities -> deterministic name order: s8, s9 overflow.
+        self.assertEqual({d.source for d in deferred}, {"s8", "s9"})
+
 
 class TestReflect(unittest.TestCase):
-    def test_success_resets_streak(self):
-        state = SourceState(source="s", health=0.5, consecutive_failures=2)
-        state = reflect_outcome(state, "ok", NOW, cfg=FAST)
+    def test_success_resets_streak_and_interval_on_novel(self):
+        state = SourceState(source="s", health=0.5, consecutive_failures=2,
+                            current_interval_s=2700.0)
+        state = reflect_outcome(state, "ok", NOW, cfg=FAST, novel_items=2,
+                                items_seen=2)
         self.assertEqual(state.consecutive_failures, 0)
         self.assertEqual(state.health, 0.6)
         self.assertIsNone(state.next_check_at)
+        self.assertEqual(state.current_interval_s, state.base_interval_s)
+        self.assertEqual(state.consecutive_empty, 0)
+
+    def test_empty_poll_widens_interval(self):
+        state = SourceState(source="s", current_interval_s=1800.0)
+        state = reflect_outcome(state, "ok", NOW, cfg=FAST, novel_items=0,
+                                items_seen=3)
+        self.assertEqual(state.consecutive_empty, 1)
+        self.assertEqual(state.current_interval_s, 2700.0)
+        self.assertAlmostEqual(state.ewma_items_seen, 0.9)
 
     def test_failures_backoff_then_trip_circuit(self):
         state = SourceState(source="s")
         state = reflect_outcome(state, "error", NOW, error="boom", cfg=FAST)
         self.assertEqual(state.consecutive_failures, 1)
         self.assertEqual(state.next_check_at, "2026-11-28T03:00:00Z")
-        self.assertIsNone(state.circuit_open_until)
+        self.assertEqual(state.circuit_state, "CLOSED")
+        self.assertEqual(state.health, 0.85)
         state = reflect_outcome(state, "error", NOW, error="boom", cfg=FAST)
         self.assertEqual(state.next_check_at, "2026-11-28T04:00:00Z")
         state = reflect_outcome(state, "error", NOW, error="boom", cfg=FAST)
         self.assertEqual(state.consecutive_failures, 3)
+        self.assertEqual(state.circuit_state, "OPEN")
+        self.assertEqual(state.circuit_trips, 1)
         self.assertEqual(state.circuit_open_until, "2026-11-28T02:15:00Z")
-        self.assertEqual(state.health, 0.125)
+        self.assertAlmostEqual(state.health, 0.55)
+
+    def test_escalation_error_never_touches_feed_streak(self):
+        state = SourceState(source="s", health=0.9)
+        state = reflect_outcome(state, "error", NOW, error="link dead",
+                                cfg=FAST, action="escalate")
+        self.assertEqual(state.consecutive_failures, 0)
+        self.assertEqual(state.total_failures, 0)
+        self.assertEqual(state.health, 0.9)
+        self.assertEqual(state.escalation_attempts, 1)
+        self.assertEqual(state.escalation_cooldown_until,
+                         "2026-11-28T02:15:00Z")
+
+    def test_parse_anomaly_costs_health_not_streak(self):
+        state = SourceState(source="s", health=0.9, consecutive_failures=0)
+        state = reflect_outcome(state, "parse_anomaly", NOW, cfg=FAST,
+                                items_seen=0)
+        self.assertAlmostEqual(state.health, 0.75)
+        self.assertEqual(state.consecutive_failures, 0)
+        self.assertIsNone(state.next_check_at)
 
 
 FEED = """<?xml version="1.0" encoding="UTF-8"?>
@@ -129,7 +238,7 @@ class TestLoopThreeCycles(unittest.TestCase):
     def test_decisions_differ_across_cycles(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            due = (date.today() + timedelta(days=3)).isoformat()
+            due = (date.today() + timedelta(days=1)).isoformat()
             feed = root / "feed.xml"
             feed.write_text(FEED.format(due=due), encoding="utf-8")
             broken = root / "broken.xml"
