@@ -1,13 +1,19 @@
 """Kill switch: one action stops everything, mid-run.
 
-Two signals, either one stops a run:
+Three signals, any one stops a run:
 
 1. In-process: :meth:`KillSwitch.request_stop` sets an event. Used by the
    dashboard STOP button, the CLI, and the orchestrator itself.
 2. On disk: a ``STOP`` file in the project root. Any process, human or
    dashboard, can create it — even ``touch STOP`` from another terminal —
    and a running agent notices it on its next check, which happens before
-   every phase and before every single tool call.
+   every phase and before every single tool call. ``librarysentry halt``
+   writes it (with ``STOP.json`` carrying the reason and timestamp);
+   ``librarysentry resume`` clears it.
+3. Environment: ``LIBRARYSENTRY_KILL_SWITCH=1`` in the process
+   environment engages the switch for as long as it is set. The CLI also
+   translates SIGINT/SIGTERM into a STOP file, so an operator's Ctrl+C
+   produces the same clean stop instead of a hard kill.
 
 A stop is sticky: a run never clears it by itself. A new run refuses to
 start while a STOP file is present and tells the operator to clear it
@@ -31,6 +37,7 @@ from pathlib import Path
 
 STOP_FILENAME = "STOP"
 STOP_META_FILENAME = "STOP.json"
+ENV_KILL_SWITCH = "LIBRARYSENTRY_KILL_SWITCH"
 
 
 class KillSwitchEngaged(Exception):
@@ -89,9 +96,18 @@ class KillSwitch:
         except (json.JSONDecodeError, OSError):
             return {"reason": "unparsable STOP.json", "source": "disk"}
 
+    def env_engaged(self) -> bool:
+        """True while LIBRARYSENTRY_KILL_SWITCH is set in the environment."""
+        return os.environ.get(ENV_KILL_SWITCH, "").lower() in ("1", "true", "yes")
+
     def is_stopped(self) -> bool:
-        """True if the event is set OR a STOP file exists on disk."""
+        """True if the event is set, the env trigger is on, OR a STOP
+        file exists on disk."""
         if self._event.is_set():
+            return True
+        if self.env_engaged():
+            self._reason = self._reason or "LIBRARYSENTRY_KILL_SWITCH set"
+            self._source = self._source or "env"
             return True
         if self.stop_file.exists():
             meta = self.read_stop_meta()
