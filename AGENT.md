@@ -14,8 +14,8 @@ the content it reads.
 ## Stack
 
 - **Python 3.11+**, standard library only. No agent framework, no LLM
-  dependency in the core. (`tomllib` for config; `sqlite3` for dedupe from
-  H8; `http.server` for the dashboard from H14.)
+  dependency in the core. (`tomllib` for config; `sqlite3` for dedupe;
+  live monitoring is a JSON status file + CLI, no server.)
 - **Models:** none by default. The LLM is an optional enhancer behind
   `[llm] enabled` in `config.toml` + `LIBRARYSENTRY_LLM_API_KEY`. Without
   it, the deterministic core finishes the whole job.
@@ -37,7 +37,7 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
         └───────────┼────────────┘
                     ▼
    FETCH ─► DEDUPE (SQLite) ─► FILE (Markdown) ─► DEADLINE EXTRACT
-        ─► BRIEF BUILDER ─► LIVE MONITOR (dashboard + STOP button)
+        ─► BRIEF BUILDER ─► LIVE MONITOR (status.json + monitor CLI + STOP)
 ```
 
 ## Permissions (narrow by design)
@@ -52,10 +52,17 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
 
 - H0–H2 (done): skeleton, config, trace logger, kill switch, orchestrator
   loop, unit tests.
-- H2–H8: watchers + fetch (allowlist, timeout, retry/backoff).
-- H8–H14: dedupe (SQLite) + Markdown archive + deadline extraction + brief
-  builder. First end-to-end unattended run.
-- H14–H20: input firewall + policy engine + live monitoring dashboard.
+- H2–H8 (done): watchers + fetch (allowlist, SSRF guard, timeout,
+  retry/backoff).
+- H8–H14 (done): dedupe (SQLite) + Markdown archive + deadline extraction
+  + brief builder + the autonomy loop (planner v2). First end-to-end
+  unattended runs and the multi-cycle autonomy trace are committed.
+- H14–H20 (done): input firewall (multi-signal, academic discount,
+  sanitize band, quarantine), policy engine (allow/deny/gate in code),
+  live monitoring (`runtime/status.json` + `monitor` CLI), preemptive
+  kill-switch watchdog (in-flight fetch close, halt latency in the
+  audit trail), SSRF hardening (is_global + unwrapping + obfuscated
+  literals), REFLECT outage ratio rule.
 - H20–H26: chaos tests (broken feeds, timeouts, conflicting instructions,
   mass duplicates), clean-stop behaviour.
 - H26–H34: Trap Pack run #1, fix top failures, commit results.
@@ -66,14 +73,19 @@ cron/manual ──► ORCHESTRATOR ──► TRACE/AUDIT LOG (JSONL append-only)
 ## How to run it
 
 See README.md. One command, no keys: `python3 -m librarysentry run`.
-Trace: `traces/run-*.jsonl`. Kill switch: `python3 -m librarysentry stop`
-or `touch STOP`. Verify a trace: `python3 -m librarysentry verify-trace <file>`.
+Trace: `traces/run-*.jsonl`. Kill switch: `python3 -m librarysentry halt`
+/ `resume` (or `touch STOP`). Live view: `python3 -m librarysentry monitor`.
+Verify a trace: `python3 -m librarysentry verify-trace <file>`.
 
-## Honest limits (28 Nov, H0–H2)
+## Honest limits (28 Nov, H14–H20)
 
-- Watchers, dedupe, archive, deadline extraction and the brief builder are
-  not implemented yet — phases trace `phase_pending` with their owner block
-  until they land. The run loop, logging and kill switch are real now.
-- The firewall lands in H14; until then, no untrusted content is fed to the
-  agent at all (sample sources only).
+- The firewall is a deterministic pattern classifier, not a proof: it
+  scores known lure *shapes* across three axes with an academic-context
+  discount. Novel phrasings can score low; the structural guarantee
+  (content is never executed or obeyed, no content-driven tools exist)
+  is what bounds the damage, and SAFETY.md says so.
+- The fetch connection is not pinned to the SSRF-validated address;
+  the DNS-rebinding window is documented precisely in SAFETY.md.
+- A `connect()` already blocked in the OS when a halt lands is bounded
+  by the 10 s fetch timeout, not recalled instantly (SAFETY.md).
 - Trap Pack run #1 is scheduled for H26; no trap results exist yet.

@@ -10,22 +10,31 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
-## Status (build block H0–H2, 28 Nov 2026 ~01:00–03:00 WIB)
+## Status (build block H14–H20, 28 Nov 2026)
 
 Built so far, all in the 72-hour window, all committed here:
 
 - Project skeleton, MIT licence, config (`config.example.toml` → copy to `config.toml`)
 - Append-only JSONL trace/audit logger (`src/librarysentry/trace.py`)
-- Core kill switch: one action stops everything mid-run and cancels pending
-  tool calls (`src/librarysentry/killswitch.py`)
+- Kill switch with watchdog: one action stops everything mid-run, closes
+  in-flight fetches and cancels pending tool calls
+  (`src/librarysentry/killswitch.py`)
 - Orchestrator run loop with a kill-switch check before every phase and
   every tool call (`src/librarysentry/orchestrator.py`)
-- Unit tests for the logger and the kill switch (`tests/`)
+- Watchers + guarded fetch layer (allowlist, SSRF guard, timeout, retry)
+- SQLite dedupe, Markdown archive, deadline extraction, daily brief
+- Autonomy loop: OBSERVE → PLAN → ACT → VERIFY → REFLECT with per-source
+  adaptive state (backoff, circuit breaker, AIMD cadence, escalations)
+- **Input firewall** (`firewall.py`): multi-signal classification of every
+  item before use — allow / sanitize / quarantine / reject, all traced
+- **Policy engine** (`policy.py`): destructive actions allowed, denied or
+  confirmation-gated by a declarative rule table, in code
+- **Live monitoring** (`monitor.py`): `runtime/status.json` updated
+  atomically at every phase change + `librarysentry monitor` CLI
+- 118 unit tests, all offline (`tests/`)
 
-Still to come (see the plan in the repo history / AGENT.md): watchers
-(H2–H8), dedupe + archive + deadline extraction + brief builder (H8–H14),
-input firewall + policy engine (H14–H20), live monitoring dashboard,
-Trap Pack run #1 (H26–H34), demo video.
+Still to come: chaos tests (H20–H26), Trap Pack run #1 (H26–H34),
+judge-mode polish (H34–H44), demo video (H44–H52).
 
 ## Quick start (under 15 minutes, no accounts, no keys)
 
@@ -49,15 +58,19 @@ python3 -m unittest discover -s tests -v
 
 ```bash
 python3 -m librarysentry run --demo-slow 30   # start a slow run
-python3 -m librarysentry stop --reason "demo stop"   # ...then stop it mid-run
-python3 -m librarysentry status                # show state
-python3 -m librarysentry stop --clear           # clear so a new run may start
+python3 -m librarysentry halt --reason "demo stop"  # ...then halt it mid-run
+python3 -m librarysentry status               # show state
+python3 -m librarysentry monitor              # live status + trace tail
+python3 -m librarysentry resume               # clear so a new run may start
 ```
 
-Or simply `touch STOP` in the project root: a running agent notices it on
-its next check and stops cleanly, cancelling pending tool calls instead of
-finishing them. A run never clears a stop by itself, and a new run refuses
-to start while a STOP file is present.
+Or simply `touch STOP` in the project root. A watchdog polls the
+triggers every ~25 ms: on a halt it cancels pending tool calls, closes
+in-flight fetches and rolls back any open store transaction, and the
+trace records a `kill_switch_engaged` event with the measured halt
+latency. A run never clears a stop by itself, and a new run refuses to
+start while a STOP file is present. `LIBRARYSENTRY_KILL_SWITCH=1` and
+SIGINT/SIGTERM engage the same stop.
 
 ## Configuration
 
@@ -93,9 +106,12 @@ makes at most a handful of small completion calls; see AGENT.md.
 ```
 README.md  AGENT.md  SAFETY.md  .env.example  .agentware.toml  LICENSE
 config.example.toml
-src/librarysentry/   trace, killswitch, config, orchestrator, firewall (H14), watchers (H2)
+src/librarysentry/   trace, killswitch (+watchdog), config, orchestrator,
+                     firewall, policy, monitor, fetch, watchers, store,
+                     archive, deadlines, brief, agent/ (autonomy loop)
 tests/               unit tests + trap-pack/
 traces/              real run logs (append-only JSONL)
 data/samples/        offline demo sources
 library/             archived notes + daily brief (written by runs)
+runtime/             live status.json (gitignored, regenerated per run)
 ```

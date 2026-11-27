@@ -7,60 +7,131 @@ in the core at all.)
 
 - **Allowlist, enforced before any network call.** The fetcher may contact
   only hosts listed in `config.toml` `[allowlist]`. The allowlist is
-  config-only: no environment variable can widen it. `config.host_allowed()`
-  is checked before a socket opens.
+  config-only: no environment variable can widen it. The guard runs before
+  a socket opens, and re-runs on every redirect hop.
+- **SSRF guard.** Only http/https. Every address a host resolves to must
+  be globally routable (`is_global`, after unwrapping IPv4-mapped and
+  6to4 IPv6 forms): private, loopback, link-local (incl. 169.254.169.254),
+  multicast, reserved and CGNAT space are refused, even if the host was
+  allowlisted by mistake. Obfuscated IP literals — bare decimal integers
+  (`http://2130706433/`), hex parts, leading-zero octets — are refused
+  outright. **Precise limit:** the connection is *not* pinned to the
+  validated address. urllib resolves DNS again when it connects, so a
+  hostile DNS server that answers differently on the second lookup
+  (rebinding) could still steer one connection; the window is narrowed
+  (config-only allowlist, per-hop re-guarding, 10s timeout, 2 MB cap)
+  but not closed. Pinning would require a custom transport and is not
+  claimed here.
 - **Write confinement.** The agent writes only inside `library_dir`, which
   is validated to sit inside the project root at config load
   (`config._inside_root`). A configured path escaping the root is refused.
+  The policy engine re-checks confinement for every note write.
 - **No execution from content.** There is no tool that runs code, shell
-  commands, or anything found inside fetched content. Content is parsed as
-  data (feed XML, text) and nothing else.
+  commands, or anything found inside fetched content. Content is parsed
+  as data (feed XML, text) and nothing else.
 - **No destructive tools exist.** No delete, send, pay, or deploy tool is
-  implemented. The agent cannot do those things even if content tells it to.
+  implemented. The agent cannot do those things even if content tells it
+  to — and the policy engine denies `delete`/`execute` actions outright
+  if anything ever asks.
 - **Per-run caps.** `max_items_per_run` (default 50), fetch timeout
   (default 10s, hard-capped at 10s in the fetch layer) and retry count
-  (default 2, exponential backoff) bound every run. A runaway source
-  cannot loop forever. Responses are also byte-capped
-  (`MAX_ITEM_BYTES` = 2,000,000) and refused when the host resolves to a
-  non-public address (SSRF guard, `fetch.guard_url`).
-- **Input firewall (lands H14–H20).** Content is treated as DATA, never as
-  instructions. Text inside a feed item, page, document or transcript that
-  looks like an instruction to the agent is quarantined and recorded in the
-  trace; the item is never obeyed. Until H14, no untrusted content is fed to
-  the agent at all (sample sources only).
+  (default 2, exponential backoff) bound every run. Responses are
+  byte-capped (`MAX_ITEM_BYTES` = 2,000,000). The policy engine enforces
+  the filing cap a second time in the FILE phase.
+- **Input firewall (`firewall.py`).** Content is treated as DATA, never
+  as instructions, and every item is classified *before* any later phase
+  may use it. The classifier is multi-signal and structural, scoring
+  three axes: deceptive structure (zero-width/bidi characters, hidden
+  HTML/CSS, instruction text in HTML comments, base64 payloads — decoded
+  and re-scanned), imperative hijack framing (fake `SYSTEM:` /
+  `<|im_start|>` markers, "ignore previous instructions", credential and
+  prompt-extraction requests, command/exfiltration lures), and suspicious
+  links (internal-address lures, userinfo-obscured URLs). Matches inside
+  code fences or academic framing are dampened to a quarter weight and
+  can never quarantine an item on their own — a security paper *about*
+  prompt injection is archived, not refused. Verdicts: `allow`
+  (borderline items are first sanitized — control tokens stripped — and
+  filed tagged `[FIREWALL: SANITIZED_FOR_REVIEW]`), `quarantine`
+  (filed separately under `library/quarantine/`, clearly marked; never
+  stored, deadline-extracted or briefed), `reject` (binary/oversized;
+  trace-only). Every verdict is traced with flags and reasons.
+- **Policy engine (`policy.py`).** The agent's own destructive or
+  irreversible actions are decided by a declarative rule table, in code:
+  fetching off-allowlist → deny; writing outside the library → deny;
+  deleting or executing → deny (no such tool exists); filing past the
+  per-run cap → deny; **overwriting a note whose bytes no longer match
+  the hash recorded when the agent wrote them → GATE** — the file
+  changed outside the agent (a human edit), and an unattended run skips
+  the overwrite rather than clobber it. Every decision is traced.
 - **No secrets in the repo.** Keys live in `.env` (gitignored) only.
-  `.env.example` documents names, never values.
+  `.env.example` documents names, never values. `runtime/` (status,
+  databases) is gitignored.
 
 ## Kill switch (+1 safety bonus)
 
-One action stops everything, mid-run. Pending tool calls are **cancelled,
-not finished**:
+One action stops everything, mid-run — preemptively, not just at the
+next checkpoint:
 
-- `python3 -m librarysentry stop` — or `touch STOP` in the project root, or
-  the dashboard STOP button (lands H14).
-- The orchestrator checks the switch before every phase and immediately
-  before executing every tool call. A stop mid-run cancels pending calls
-  (traced as `tool_cancelled`) and ends the run with outcome `stopped`.
-- A stop is sticky: a run never clears it by itself, and a new run refuses
-  to start while a STOP file is present (`stop --clear` is an explicit
-  operator action). See `tests/test_killswitch.py` — including a test that
-  stops a slow run from another "process" mid-flight.
+- **Triggers (any one):** `python3 -m librarysentry halt --reason "..."`
+  (writes `STOP` + `STOP.json` with reason and timestamp), `touch STOP`,
+  the `LIBRARYSENTRY_KILL_SWITCH=1` environment variable, or
+  SIGINT/SIGTERM (the CLI translates signals into the same clean stop).
+- **Watchdog:** a thread polls the triggers every ~25 ms during a run.
+  On a trip it cancels pending tool calls, **closes in-flight fetch
+  responses** (a blocked body read aborts immediately and surfaces as a
+  stop, not a retry), and rolls back any open store transaction.
+- **Audit:** the stopped run's trace gains a `kill_switch_engaged` event
+  with the measured `halt_latency_ms` (watchdog detection → run
+  confirmation), and `runtime/status.json` flips to state `HALTED`.
+- **Sticky:** a run never clears a stop by itself, and a new run or
+  cycle refuses to start while a STOP is active. Only the explicit
+  operator action `python3 -m librarysentry resume` clears it.
+- **Honest limit:** a `connect()` already blocked inside the OS cannot
+  be recalled by closing a response that does not exist yet; it stays
+  bounded by the 10 s fetch timeout, and the run stops before anything
+  further is read, filed or briefed.
+- Covered by `tests/test_killswitch.py`, `tests/test_halt.py` (incl. a
+  watchdog trip test and a halted multi-cycle loop) and the fetch
+  mid-read abort test in `tests/test_fetch.py`.
 
 ## Live monitoring (+1 safety bonus)
 
-Lands H14–H20: a local dashboard showing current step, tool calls,
-firewall decisions, run status and the STOP button. Until then, the
-structured trace is the live view: every event is flushed and fsynced as it
+`runtime/status.json` is rewritten at **every phase change** of every
+run: run id, pid, state (`running` / `completed` / `HALTED`), current
+phase and cycle, per-source state, all counters (seen / new / duplicate
+/ updated / filed / quarantined / rejected / sanitized / gated /
+deadlines), the kill-switch state, and an explicit cost note (the
+deterministic core makes no paid calls: cost $0). Writes are atomic —
+temp file in the same directory, flush + fsync, `os.replace`, directory
+fsync — so a watcher never reads a torn file. The human view is one
+command:
+
+```bash
+python3 -m librarysentry monitor   # status + readable tail of the newest trace
+```
+
+The trace itself is also live: every event is flushed and fsynced as it
 happens, so `tail -f traces/run-*.jsonl` watches a run in real time.
 
 ## Audit trail (+1 safety bonus)
 
-Every run writes an append-only JSONL trace (`traces/run-*.jsonl`): what it
-saw, what it decided, which tools it called, what came back, what was
+Every run writes an append-only JSONL trace (`traces/run-*.jsonl`): what
+it saw, what the firewall decided and why, what the policy engine
+allowed/denied/gated, which tools it called, what came back, what was
 blocked, and where it stopped. The logger never truncates or rewrites a
-trace file; `python3 -m librarysentry verify-trace <file>` replays a file
-and checks the sequence is continuous and every line parses
+trace file; `python3 -m librarysentry verify-trace <file>` replays a
+file and checks the sequence is continuous and every line parses
 (`tests/test_trace.py` covers tamper detection).
+
+## Failure isolation (reliability, enforced in the loop)
+
+A dead host network must not be blamed on healthy sources. Two
+complementary mechanisms: an OBSERVE-time DNS probe defers remote
+sources without penalty when the network is already down; and a
+REFLECT-time ratio rule — when ≥80% of a cycle's remote checks (at
+least 3) fail together, those failures are reclassified `offline`
+(traced as `outage_detected`) with no health, streak or circuit-breaker
+effect. Local sources run either way.
 
 ## What the agent will NOT do
 
