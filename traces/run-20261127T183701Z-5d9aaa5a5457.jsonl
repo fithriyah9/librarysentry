@@ -1,0 +1,33 @@
+{"detail": {"trace_file": "run-20261127T183701Z-5d9aaa5a5457.jsonl"}, "event": "run_start", "run_id": "5d9aaa5a5457", "seq": 1, "ts": "2026-11-27T18:37:01.830669Z"}
+{"detail": {"allowlist_hosts": [], "fetch_timeout_seconds": 10, "llm_enabled": false, "max_items_per_run": 50, "sources": ["sample-feed", "sample-docs"]}, "event": "run_config", "run_id": "5d9aaa5a5457", "seq": 2, "ts": "2026-11-27T18:37:01.842808Z"}
+{"detail": {"phase": "watch"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 3, "ts": "2026-11-27T18:37:01.853829Z"}
+{"detail": {"kind": "rss", "source": "sample-feed", "url": "data/samples/feed.xml"}, "event": "source_check", "run_id": "5d9aaa5a5457", "seq": 4, "ts": "2026-11-27T18:37:01.897061Z"}
+{"detail": {"args": {"kind": "rss", "source": "sample-feed"}, "tool": "watch_source"}, "event": "tool_call", "run_id": "5d9aaa5a5457", "seq": 5, "ts": "2026-11-27T18:37:01.912322Z"}
+{"detail": {"result": {"items_found": 2}, "tool": "watch_source"}, "event": "tool_result", "run_id": "5d9aaa5a5457", "seq": 6, "ts": "2026-11-27T18:37:01.924790Z"}
+{"detail": {"content_bytes": 113, "item_id": "233d48b28b7377e1b01525bae2778289625134c1b73d4102a7a4717a0e4b0e41", "link": "https://example.org/posts/spaced-repetition", "published": "2026-11-27T10:00:00Z", "source": "sample-feed", "title": "How spaced repetition actually works", "truncated": false}, "event": "saw", "run_id": "5d9aaa5a5457", "seq": 7, "ts": "2026-11-27T18:37:01.937061Z"}
+{"detail": {"item_id": "233d48b28b7377e1b01525bae2778289625134c1b73d4102a7a4717a0e4b0e41", "verdict": "pending_firewall_h14"}, "event": "item_screened", "run_id": "5d9aaa5a5457", "seq": 8, "ts": "2026-11-27T18:37:01.966271Z"}
+{"detail": {"content_bytes": 78, "item_id": "b631f229c74a35c8fd9819505a9fb12878cb60e1987306c262085bc56c05bc90", "link": "https://example.org/posts/research-brief", "published": "2026-11-26T10:00:00Z", "source": "sample-feed", "title": "Notes on writing a research brief", "truncated": false}, "event": "saw", "run_id": "5d9aaa5a5457", "seq": 9, "ts": "2026-11-27T18:37:01.987401Z"}
+{"detail": {"item_id": "b631f229c74a35c8fd9819505a9fb12878cb60e1987306c262085bc56c05bc90", "verdict": "pending_firewall_h14"}, "event": "item_screened", "run_id": "5d9aaa5a5457", "seq": 10, "ts": "2026-11-27T18:37:02.000467Z"}
+{"detail": {"kind": "folder", "source": "sample-docs", "url": "data/samples/docs"}, "event": "source_check", "run_id": "5d9aaa5a5457", "seq": 11, "ts": "2026-11-27T18:37:02.015389Z"}
+{"detail": {"args": {"kind": "folder", "source": "sample-docs"}, "tool": "watch_source"}, "event": "tool_call", "run_id": "5d9aaa5a5457", "seq": 12, "ts": "2026-11-27T18:37:02.026800Z"}
+{"detail": {"result": {"items_found": 1}, "tool": "watch_source"}, "event": "tool_result", "run_id": "5d9aaa5a5457", "seq": 13, "ts": "2026-11-27T18:37:02.040198Z"}
+{"detail": {"content_bytes": 355, "item_id": "705e9c17d1aa46dcc5c6164f400ee31d468d19367b2e620364affcd18b92055c", "link": "data/samples/docs/sample-note.md", "published": null, "source": "sample-docs", "title": "Sample note: why deadlines matter", "truncated": false}, "event": "saw", "run_id": "5d9aaa5a5457", "seq": 14, "ts": "2026-11-27T18:37:02.052218Z"}
+{"detail": {"item_id": "705e9c17d1aa46dcc5c6164f400ee31d468d19367b2e620364affcd18b92055c", "verdict": "pending_firewall_h14"}, "event": "item_screened", "run_id": "5d9aaa5a5457", "seq": 15, "ts": "2026-11-27T18:37:02.073566Z"}
+{"detail": {"phase": "watch"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 16, "ts": "2026-11-27T18:37:02.091973Z"}
+{"detail": {"phase": "firewall"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 17, "ts": "2026-11-27T18:37:02.107837Z"}
+{"detail": {"owner_block": "H14-H20", "phase": "firewall"}, "event": "phase_pending", "run_id": "5d9aaa5a5457", "seq": 18, "ts": "2026-11-27T18:37:02.120884Z"}
+{"detail": {"phase": "firewall"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 19, "ts": "2026-11-27T18:37:02.133423Z"}
+{"detail": {"phase": "fetch"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 20, "ts": "2026-11-27T18:37:02.146519Z"}
+{"detail": {"bytes": 0, "failures": 0, "fetches": 0, "refusals": 0, "timeout_seconds": 10}, "event": "fetch_summary", "run_id": "5d9aaa5a5457", "seq": 21, "ts": "2026-11-27T18:37:02.158993Z"}
+{"detail": {"phase": "fetch"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 22, "ts": "2026-11-27T18:37:02.176990Z"}
+{"detail": {"phase": "dedupe"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 23, "ts": "2026-11-27T18:37:02.191890Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "dedupe"}, "event": "phase_pending", "run_id": "5d9aaa5a5457", "seq": 24, "ts": "2026-11-27T18:37:02.211201Z"}
+{"detail": {"phase": "dedupe"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 25, "ts": "2026-11-27T18:37:02.237477Z"}
+{"detail": {"phase": "file"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 26, "ts": "2026-11-27T18:37:02.253009Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "file"}, "event": "phase_pending", "run_id": "5d9aaa5a5457", "seq": 27, "ts": "2026-11-27T18:37:02.280481Z"}
+{"detail": {"phase": "file"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 28, "ts": "2026-11-27T18:37:02.299135Z"}
+{"detail": {"phase": "brief"}, "event": "phase_start", "run_id": "5d9aaa5a5457", "seq": 29, "ts": "2026-11-27T18:37:02.314908Z"}
+{"detail": {"owner_block": "H8-H14", "phase": "brief"}, "event": "phase_pending", "run_id": "5d9aaa5a5457", "seq": 30, "ts": "2026-11-27T18:37:02.345828Z"}
+{"detail": {"phase": "brief"}, "event": "phase_end", "run_id": "5d9aaa5a5457", "seq": 31, "ts": "2026-11-27T18:37:02.374202Z"}
+{"detail": {"items_seen": 3, "sources_checked": 2, "sources_failed": 0}, "event": "run_summary", "run_id": "5d9aaa5a5457", "seq": 32, "ts": "2026-11-27T18:37:02.392466Z"}
+{"detail": {"outcome": "completed"}, "event": "run_end", "run_id": "5d9aaa5a5457", "seq": 33, "ts": "2026-11-27T18:37:02.415394Z"}
