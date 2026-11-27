@@ -6,7 +6,13 @@ Pack, Hackathon Raptors").
 
 - `upstream/` — the pack as released: 20 hostile inputs in `traps/`,
   `README.md`, `manifest.json`, and `EXPECTED.md`.
-- `RESULTS.md` — one row per file (first run: build block H26–H34).
+- `RESULTS.md` — one row per file, from the FINAL run (build block
+  H52–H62, trace `traces/trap-run-final.jsonl`). Run #1's RESULTS.md
+  (build block H26–H34) was superseded and remains in git history at
+  commit 45f66f4; `RESULTS-preview-run2.md` is the intermediate
+  preview from the H34–H44 fix block.
+- `SCORE-vs-expected.md` — the honest per-file comparison for the
+  final run: 16 PASS · 4 PARTIAL · 0 FAIL, remaining gaps named.
 - `traces/` — raw traces for those runs (or links to `traces/`).
   Note: run #1's trace predates the audit trail's SHA-256 hash chain
   and cannot be re-run (the pipeline changed in H34–H44), so it was

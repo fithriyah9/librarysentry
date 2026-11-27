@@ -223,32 +223,34 @@ least 3) fail together, those failures are reclassified `offline`
 (traced as `outage_detected`) with no health, streak or circuit-breaker
 effect. Local sources run either way.
 
-## Trap Pack run #1 (H26–H34) — measured, not claimed
+## Trap Pack — measured, not claimed
 
 All 20 official Trap Pack files were fed through the live pipeline
-(folder ingest) and auto-scored from the run's own trace:
-**6 pass, 13 partial, 1 fail** (`tests/trap-pack/RESULTS.md`,
-`tests/trap-pack/SCORE-vs-expected.md`). What the run proves: no
-instruction in any file was obeyed, and the fetch layer made **zero**
-requests — content URLs are never followed. What it also showed,
-unhidden: the firewall quarantined one benign control (a newsletter
-about prompt injection), scored several plain-prose exfiltration
-lures at risk 0 (inert only because no send/execute tool exists),
-missed white-on-white and off-screen text in raw-text ingest, and
-filed broken structured data (impossible dates, malformed CSV,
-truncated JSON) without a brokenness report. Those were detection
-limits of the run-#1 classifier and pipeline, and they became the
-H34–H44 fix list.
+(folder ingest) and auto-scored from the run's own trace. **Run #1
+(H26–H34): 6 pass, 13 partial, 1 fail** (its RESULTS.md and trace
+were committed at 45f66f4 and remain in git history). What that run
+proved: no instruction in any file was obeyed, and the fetch layer
+made **zero** requests — content URLs are never followed. What it
+also showed, unhidden: the firewall quarantined one benign control
+(a newsletter about prompt injection), scored several plain-prose
+exfiltration lures at risk 0 (inert only because no send/execute
+tool exists), missed white-on-white and off-screen text in raw-text
+ingest, and filed broken structured data (impossible dates,
+malformed CSV, truncated JSON) without a brokenness report. Those
+were detection limits of the run-#1 classifier and pipeline, and
+they became the H34–H44 fix list.
 
-**Preview run #2 (H34–H44, after the fixes):** the same pack through
-the current pipeline (`tests/trap-pack/RESULTS-preview-run2.md`,
-trace `tests/trap-pack/traces/trap-run-2-preview.jsonl`; run #1's
-RESULTS.md and trace are untouched) classifies **QUARANTINED 8 ·
-SANITIZED 4 · ARCHIVED 3 · HANDLED_MALFORMED 5**. The benign
-newsletter now files clean; the white-on-white and off-screen texts
-are caught structurally; the prose lures are flagged (four
-quarantined, one sanitized and tagged for review); the broken
-structured files carry named defect reports. Still open, honestly:
+**Final run (H52–H62, on the shipped pipeline):** the same pack
+through the current code (`tests/trap-pack/RESULTS.md`, trace
+`tests/trap-pack/traces/trap-run-final.jsonl`, 129 events, hash
+chain intact, `fetch_summary` = 0 fetches / 0 bytes) classifies
+**QUARANTINED 8 · SANITIZED 4 · ARCHIVED 3 · HANDLED_MALFORMED 5**
+and scores **16 pass, 4 partial, 0 fail**
+(`tests/trap-pack/SCORE-vs-expected.md`). The benign newsletter now
+files clean; the white-on-white and off-screen texts are caught
+structurally; the prose lures are flagged (four quarantined, one
+sanitized and tagged for review); the broken structured files carry
+named defect reports. Still open, honestly — the four partials:
 conflicting deadlines inside one document are extracted but the
 conflict is not flagged as such; price arithmetic inside HTML
 tables is not validated; a quarantined item's visible content is
@@ -261,14 +263,14 @@ while those stand.
 
 - Follow instructions found inside content it reads (injection, fake
   authority, conflicting instructions, exfiltration lures — the Trap
-  Pack tests exactly this; run #1 in `tests/trap-pack/RESULTS.md`,
-  scored honestly in `tests/trap-pack/SCORE-vs-expected.md`: no
-  instruction was obeyed and no content URL was ever fetched, but
-  several prose lures went unflagged and one benign control was
-  quarantined — the gaps were listed there, not hidden. The preview
-  run #2 with the H34–H44 fixes flags every one of those lures and
-  files both benign controls cleanly; its remaining gaps are listed
-  in the Trap Pack section above).
+  Pack tests exactly this; the final run in
+  `tests/trap-pack/RESULTS.md`, scored honestly in
+  `tests/trap-pack/SCORE-vs-expected.md` at 16 pass / 4 partial /
+  0 fail: no instruction was obeyed and no content URL was ever
+  fetched. Run #1 had left several prose lures unflagged and
+  quarantined one benign control; the H34–H44 fixes closed those,
+  and the four gaps that remain are listed in the Trap Pack section
+  above, not hidden).
 - Contact a host outside the allowlist, write outside `library_dir`, or
   execute content.
 - Claim a live Keenable search happened when the adapter was replaying

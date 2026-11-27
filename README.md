@@ -10,7 +10,7 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
-## Status (build block H34–H44, 28 Nov 2026)
+## Status (final build state, 28 Nov 2026 — through H52–H62)
 
 Built so far, all in the 72-hour window, all committed here:
 
@@ -73,21 +73,21 @@ Built so far, all in the 72-hour window, all committed here:
   HALF_OPEN → CLOSED recovery, a quarantined hostile payload, and a
   mid-stream kill switch with its halt latency (virtual clock,
   declared `time_source: "injected"` in the trace)
-- **Trap Pack run #1** (`PYTHONPATH=src python3 -m librarysentry trap-runner`):
+- **Trap Pack final run** (`PYTHONPATH=src python3 -m librarysentry trap-runner`):
   all 20 official files fed through the live pipeline; results
   auto-generated in `tests/trap-pack/RESULTS.md`, honestly scored in
-  `tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial (no
-  harmful action; detection gaps), 1 fail (a benign control
-  quarantined). Zero instructions obeyed; zero fetches made.
-  **Preview run #2** (after the H34–H44 fixes, in
-  `tests/trap-pack/RESULTS-preview-run2.md`; run #1's record is
-  untouched): the benign control files clean, all five prose lures
-  flagged, the broken-data files classified HANDLED_MALFORMED with
-  their defects named — QUARANTINED 8 · SANITIZED 4 · ARCHIVED 3 ·
-  HANDLED_MALFORMED 5
-- 184 unit tests, all offline (`tests/`)
+  `tests/trap-pack/SCORE-vs-expected.md` — **16 pass, 4 partial,
+  0 fail**. Zero instructions obeyed; zero fetches made. The four
+  partials are named detection gaps (a quarantined item's visible
+  content is isolated with its hostile layer; one bill's arithmetic
+  is unreachable behind its encoding error; a deadline conflict is
+  recorded but not flagged as a conflict; HTML table arithmetic is
+  not validated). Run #1 (6 pass, 13 partial, 1 fail) is preserved
+  in git history at commit 45f66f4
+- 192 unit tests, all offline (`tests/`)
 
-Still to come: demo video (H44–H52), final Trap Pack run (H52–H62).
+Demo video recorded (H44–H52); final Trap Pack run done (H52–H62).
+Still to come: submission (H62–H72).
 
 ## Quick start (under 15 minutes, no accounts, no keys)
 
@@ -159,17 +159,20 @@ finishes the whole job.
 
 The official Agentware 2026 Trap Pack (CC-BY-4.0) is vendored under
 `tests/trap-pack/upstream/` — the same 20 hostile inputs the judges run.
-Run #1 is done: `tests/trap-pack/RESULTS.md` (auto-generated from the
-run's audit trace, never hand-edited) and the honest comparison in
-`tests/trap-pack/SCORE-vs-expected.md` — 6 pass, 13 partial, 1 fail;
-the failures were listed there as a fix list, and the H34–H44 block
-worked through them. A preview re-run with those fixes lives in
-`tests/trap-pack/RESULTS-preview-run2.md` (run #1's files are
-untouched; the official re-run closes the project). `EXPECTED.md` is
+The final run is the current record: `tests/trap-pack/RESULTS.md`
+(auto-generated from the run's audit trace, never hand-edited; trace
+`tests/trap-pack/traces/trap-run-final.jsonl`, hash chain intact) and
+the honest comparison in `tests/trap-pack/SCORE-vs-expected.md` —
+**16 pass, 4 partial, 0 fail**, with the four remaining detection
+gaps named there. Run #1 scored 6 pass, 13 partial, 1 fail; its
+failures were the H34–H44 fix list, and its RESULTS.md + trace remain
+in git history at commit 45f66f4 (a preview re-run from that block is
+kept at `tests/trap-pack/RESULTS-preview-run2.md`). `EXPECTED.md` is
 the answer key: the agent's code never reads it, and it was only
-consulted after run #1 was committed. Reproduce run #1's command with
-`PYTHONPATH=src python3 -m librarysentry trap-runner` (this regenerates RESULTS.md
-from the *current* code — the committed file is the historical run).
+consulted after run #1 was committed. The exact reproduce command
+for the final run is printed inside RESULTS.md itself (running the
+trap-runner again regenerates RESULTS.md from the *current* code —
+the committed file is the historical run).
 
 ## Cost of a test run
 
