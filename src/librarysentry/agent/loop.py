@@ -40,13 +40,24 @@ auditable artifact (see ``traces/autonomy_multicycle.jsonl``).
 
 from __future__ import annotations
 
+import json
+import re
 import socket
 import time
 import urllib.parse
+from dataclasses import replace as _replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import relevance as relevance_mod
+from .. import watchers as watchers_mod
 from ..config import Config, Source
+from ..fetch import FetchError, Fetcher
+from ..keenable import (
+    KeenableAdapter,
+    KeenableBudgetExceeded,
+    KeenableError,
+)
 from ..killswitch import KillSwitch, KillSwitchEngaged
 from ..monitor import StatusWriter, runtime_dir_for
 from ..orchestrator import Orchestrator
@@ -55,6 +66,15 @@ from ..trace import TraceLogger, verify
 from .planner import PlanInput, PlannerConfig, plan_cycle, reflect_outcome
 
 CHECK_ACTIONS = ("check", "check_priority", "escalate", "probe")
+
+# H20-H26 goal machinery: at most this many open goals are worked per
+# cycle, and their Keenable calls + candidate fetches are paid out of
+# the same cycle fetch budget PLAN gives the sources.
+GOAL_MAX_PER_CYCLE = 2
+# A recovery candidate must contain at least this share of the
+# expected term set before the loop trusts it as the source reborn.
+SIMILARITY_MIN = 0.25
+_URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 
 # Outage rule (REFLECT): when at least OUTAGE_MIN_SOURCES remote sources
 # were checked in one cycle and at least OUTAGE_FAILURE_RATIO of them
@@ -105,6 +125,7 @@ class AutonomyLoop:
         trace_filename: str | None = None,
         network_probe=None,
         now_fn=None,
+        keenable_adapter: KeenableAdapter | None = None,
     ) -> None:
         self.cfg = cfg
         self.root = Path(root)
@@ -121,6 +142,13 @@ class AutonomyLoop:
         self._now_fn = now_fn
         self.switch = KillSwitch(self.root)
         self.store = Store(cfg.library_dir)
+        # H20-H26: the discovery adapter for goal work. Fixture mode
+        # unless KEENABLE_API_KEY is set; the label is traced so no
+        # surface can mistake a cassette replay for a live search.
+        self.keenable = keenable_adapter or KeenableAdapter(
+            max_calls_per_cycle=cfg.keenable_max_calls_per_cycle,
+            root=root,
+        )
         # Set by run_cycles (one StatusWriter per loop run, shared with
         # each cycle's orchestrator); None outside a loop run.
         self.monitor: StatusWriter | None = None
@@ -170,6 +198,9 @@ class AutonomyLoop:
                         "max_fetches_per_cycle": self.planner_cfg.max_fetches_per_cycle,
                         "escalation_max_attempts": self.planner_cfg.escalation_max_attempts,
                     },
+                    "topics": [t.name for t in self.cfg.topics],
+                    "keenable_mode": self.keenable.mode,
+                    "keenable_label": self.keenable.label,
                 },
             )
             for cycle in range(1, cycles + 1):
@@ -199,12 +230,14 @@ class AutonomyLoop:
         now = self._now()
         today = now.date()
         trace.log("cycle_start", {"cycle": cycle})
+        self.keenable.begin_cycle()
 
         # OBSERVE --------------------------------------------------------
         network_ok = bool(self.network_probe())
         trace.log("observe", {"cycle": cycle, "network_ok": network_ok})
         inputs: list[PlanInput] = []
         states = {}
+        prev_deadline_counts: dict[str, int] = {}
         for source in self.cfg.sources:
             if not source.enabled:
                 continue
@@ -215,6 +248,9 @@ class AutonomyLoop:
                 state.base_interval_s = self.planner_cfg.base_interval_seconds
                 state.current_interval_s = self.planner_cfg.base_interval_seconds
             states[source.name] = state
+            prev_deadline_counts[source.name] = (
+                self.store.source_deadline_count(source.name)
+            )
             inputs.append(PlanInput(
                 source=source.name,
                 state=state,
@@ -229,16 +265,56 @@ class AutonomyLoop:
             ))
 
         # PLAN -----------------------------------------------------------
-        decisions = plan_cycle(inputs, now, self.planner_cfg)
+        # Open goals compete for the same fetch budget as the sources:
+        # each worked goal reserves one slot, and PLAN plans the
+        # sources against what remains.
+        open_goals = self.store.open_goals()
+        goal_slots = min(
+            len(open_goals),
+            GOAL_MAX_PER_CYCLE,
+            max(0, self.planner_cfg.max_fetches_per_cycle - 1),
+        )
+        effective_cfg = self.planner_cfg
+        if goal_slots:
+            effective_cfg = _replace(
+                self.planner_cfg,
+                max_fetches_per_cycle=max(
+                    1, self.planner_cfg.max_fetches_per_cycle - goal_slots
+                ),
+            )
+            trace.log(
+                "goal_allocation",
+                {
+                    "cycle": cycle,
+                    "goal_ids": [g["id"] for g in open_goals[:goal_slots]],
+                    "slots": goal_slots,
+                    "source_fetch_budget": effective_cfg.max_fetches_per_cycle,
+                    "budget_total": self.planner_cfg.max_fetches_per_cycle,
+                },
+            )
+        decisions = plan_cycle(inputs, now, effective_cfg)
         for decision in decisions:
             trace.log("plan_decision", {"cycle": cycle, **decision.as_dict()})
         to_check = {d.source for d in decisions if d.action in CHECK_ACTIONS}
         escalated = {d.source for d in decisions if d.escalated}
 
+        # GOALS (the agency step between PLAN and ACT): work the
+        # allocated goals through the Keenable adapter. Survivors are
+        # Items entering ACT's pipeline like anything the watchers
+        # found; a healed source's new URL is already in the config
+        # when ACT reads it.
+        discovered_items: list = []
+        if goal_slots:
+            goal_fetcher = Fetcher(self.cfg, switch=self.switch)
+            for goal in open_goals[:goal_slots]:
+                discovered_items.extend(
+                    self._work_goal(trace, cycle, goal, states, goal_fetcher)
+                )
+
         # ACT ------------------------------------------------------------
         orch = None
         outcome = "completed"
-        if to_check:
+        if to_check or discovered_items:
             orch = Orchestrator(
                 self.cfg,
                 trace,
@@ -247,6 +323,7 @@ class AutonomyLoop:
                 source_filter=to_check,
                 escalated_sources=escalated,
                 monitor=self.monitor,
+                extra_items=discovered_items,
             )
             outcome = orch.run()
         else:
@@ -330,6 +407,12 @@ class AutonomyLoop:
             nearest_days = self.store.nearest_deadline_days(
                 decision.source, self._now().date()
             )
+            topic_yield = (
+                orch.topic_yield_by_source.get(decision.source)
+                if orch is not None else None
+            )
+            was_boost = bool(states[decision.source].topic_boost)
+            was_throttled = bool(states[decision.source].topic_throttled)
             state = reflect_outcome(
                 states[decision.source],
                 source_outcome,
@@ -346,7 +429,26 @@ class AutonomyLoop:
                     <= nearest_days * 24.0
                     <= self.planner_cfg.deadline_window_seconds / 3600.0
                 ),
+                topic_yield=topic_yield,
             )
+            if topic_yield is not None:
+                code = None
+                if state.topic_boost and not was_boost:
+                    code = "HIGH_TOPIC_YIELD_BM25"
+                elif state.topic_throttled and not was_throttled:
+                    code = "LOW_TOPIC_YIELD_DEMOTION"
+                trace.log(
+                    "topic_yield",
+                    {
+                        "cycle": cycle,
+                        "source": decision.source,
+                        "yield": topic_yield,
+                        "zero_streak": state.topic_yield_streak,
+                        "boost": bool(state.topic_boost),
+                        "throttled": bool(state.topic_throttled),
+                        "code": code,
+                    },
+                )
             # Materialize what the next cycle's PLAN will read.
             state.nearest_deadline_at = self.store.nearest_deadline_iso(
                 decision.source
@@ -368,6 +470,13 @@ class AutonomyLoop:
                     "state": state.as_dict(),
                 },
             )
+        # REFLECT (goals): re-derive the loop's own work queue from
+        # this cycle's receipts — dead sources, thin urgent deadlines,
+        # topic gaps. Emitted goals are worked by a later cycle's PLAN.
+        self._emit_goals(
+            trace, cycle, decisions, outcomes, orch, states,
+            prev_deadline_counts, today,
+        )
         trace.log("cycle_end", {"cycle": cycle, "outcome": outcome})
         return {
             "cycle": cycle,
@@ -375,6 +484,342 @@ class AutonomyLoop:
             "decisions": [d.as_dict() for d in decisions],
             "verify": checks,
         }
+
+    # ------------------------------------------------------------------
+    # Goals: working them (Keenable) and emitting them (REFLECT)
+    # ------------------------------------------------------------------
+
+    def _work_goal(self, trace: TraceLogger, cycle: int, goal: dict,
+                   states: dict, fetcher: Fetcher) -> list:
+        """Work one open goal. Returns Items for ACT's pipeline.
+
+        Every outcome is traced and the goal is closed with it —
+        healed / enriched / not_found — except a budget refusal, which
+        leaves the goal open for the next cycle.
+        """
+        detail = goal.get("detail") or {}
+        query = detail.get("query") or self._default_query(goal)
+        try:
+            outcome = self.keenable.search(query)
+        except KeenableBudgetExceeded as exc:
+            trace.log("goal_deferred", {
+                "cycle": cycle, "goal_id": goal["id"], "reason": str(exc)})
+            return []
+        except KeenableError as exc:
+            trace.log("goal_error", {
+                "cycle": cycle, "goal_id": goal["id"], "error": str(exc),
+                "keenable_mode": self.keenable.mode})
+            return []
+        trace.log("keenable_search", {
+            "cycle": cycle,
+            "goal_id": goal["id"],
+            "goal_kind": goal["kind"],
+            "query": query,
+            "mode": outcome.mode,
+            "label": outcome.label,
+            "calls_this_cycle": self.keenable.calls_this_cycle,
+            "candidates": [c.as_dict() for c in outcome.candidates],
+        })
+        if goal["kind"] == "RECOVERY_GOAL":
+            return self._work_recovery_goal(
+                trace, cycle, goal, outcome.candidates, states, fetcher)
+        # ENRICHMENT_GOAL / GAP_GOAL: bring in supporting material.
+        items: list = []
+        for candidate in outcome.candidates[:2]:
+            body = self._candidate_body(trace, goal, candidate, fetcher)
+            if body is None:
+                continue
+            items.extend(self._candidate_items(goal, candidate, body))
+        if items:
+            self.store.close_goal(
+                goal["id"], "enriched",
+                produced=[i.item_id for i in items], now=self._now())
+            trace.log("goal_closed", {
+                "cycle": cycle, "goal_id": goal["id"],
+                "kind": goal["kind"], "outcome": "enriched",
+                "produced": len(items)})
+        else:
+            self.store.close_goal(goal["id"], "not_found", now=self._now())
+            trace.log("goal_closed", {
+                "cycle": cycle, "goal_id": goal["id"],
+                "kind": goal["kind"], "outcome": "not_found"})
+        return items
+
+    def _work_recovery_goal(self, trace: TraceLogger, cycle: int,
+                            goal: dict, candidates: list, states: dict,
+                            fetcher: Fetcher) -> list:
+        detail = goal.get("detail") or {}
+        expected = detail.get("expected_terms") or []
+        source_name = goal.get("source")
+        for candidate in candidates:
+            body = self._candidate_body(trace, goal, candidate, fetcher)
+            if body is None:
+                continue
+            ratio = relevance_mod.token_overlap_ratio(
+                expected,
+                f"{candidate.title} {candidate.snippet} {body[:4000]}",
+            )
+            trace.log("goal_candidate", {
+                "cycle": cycle, "goal_id": goal["id"],
+                "url": candidate.url, "similarity": ratio,
+                "threshold": SIMILARITY_MIN})
+            if ratio < SIMILARITY_MIN:
+                continue
+            items = self._candidate_items(goal, candidate, body)
+            if not items:
+                continue
+            # The heal: the source's live URL moves (config for this
+            # process, source_state for the record), traced as the
+            # autonomous decision it is.
+            old_url = detail.get("old_url")
+            for source in self.cfg.sources:
+                if source.name == source_name:
+                    old_url = old_url or source.url
+                    source.url = candidate.url
+            if source_name in states:
+                states[source_name].current_url = candidate.url
+            trace.log("autonomous_source_heal", {
+                "cycle": cycle,
+                "code": "AUTONOMOUS_SOURCE_HEAL",
+                "source": source_name,
+                "old_url": old_url,
+                "new_url": candidate.url,
+                "similarity": ratio,
+                "goal_id": goal["id"],
+            })
+            self.store.close_goal(
+                goal["id"], "healed",
+                produced=[i.item_id for i in items], now=self._now())
+            trace.log("goal_closed", {
+                "cycle": cycle, "goal_id": goal["id"],
+                "kind": goal["kind"], "outcome": "healed",
+                "produced": len(items)})
+            return items
+        self.store.close_goal(goal["id"], "not_found", now=self._now())
+        trace.log("goal_closed", {
+            "cycle": cycle, "goal_id": goal["id"],
+            "kind": goal["kind"], "outcome": "not_found"})
+        return []
+
+    def _candidate_body(self, trace: TraceLogger, goal: dict, candidate,
+                        fetcher: Fetcher) -> str | None:
+        """The candidate's content: cassette bodies travel with the
+        result; live candidates are fetched through the SAME guarded
+        fetch layer as everything else (allowlist + SSRF apply — a
+        result on a non-allowlisted host is refused and skipped)."""
+        if candidate.body is not None:
+            return candidate.body
+        try:
+            result = fetcher.fetch(candidate.url)
+        except FetchError as exc:
+            trace.log("goal_candidate_refused", {
+                "goal_id": goal["id"], "url": candidate.url,
+                "error": f"{type(exc).__name__}: {exc}"})
+            return None
+        return result.body.decode("utf-8", errors="replace")
+
+    def _candidate_items(self, goal: dict, candidate, body: str) -> list:
+        """Parse a verified candidate into Items for the pipeline.
+
+        A recovered RSS source's candidate parses as a feed; anything
+        else becomes one web item over the semantic scrub. Items are
+        attributed to the goal's source (or its topic) and marked
+        origin=keenable_goal so the brief can credit the discovery.
+        """
+        source_name = goal.get("source") or (
+            f"topic:{goal['topic']}" if goal.get("topic") else "keenable"
+        )
+        meta = {"origin": "keenable_goal", "via_goal": goal["id"]}
+        source_kind = (goal.get("detail") or {}).get("source_kind")
+        if goal["kind"] == "RECOVERY_GOAL" and source_kind == "rss":
+            try:
+                raws = watchers_mod.parse_feed(body.encode("utf-8"))
+            except watchers_mod.WatchError:
+                raws = []
+            items = []
+            for raw in raws:
+                items.append(watchers_mod.Item(
+                    source=source_name,
+                    kind="rss",
+                    item_id=watchers_mod.item_identity(
+                        source_name, raw["id"], raw["title"]),
+                    title=raw["title"],
+                    link=raw["link"] or candidate.url,
+                    published=raw.get("published"),
+                    content=raw.get("content", ""),
+                    content_hash=watchers_mod.content_hash(
+                        raw.get("content", "")),
+                    meta=dict(meta),
+                ))
+            if items:
+                return items
+        if "<" in body and ">" in body:
+            title, clean = watchers_mod.scrub_html(body)
+        else:
+            title, clean = candidate.title, body
+        content = clean.strip()
+        if not content:
+            return []
+        return [watchers_mod.Item(
+            source=source_name,
+            kind="web",
+            item_id=watchers_mod.item_identity(
+                source_name, candidate.url, title or candidate.title),
+            title=title or candidate.title,
+            link=candidate.url,
+            published=None,
+            content=content,
+            content_hash=watchers_mod.content_hash(content),
+            meta=dict(meta),
+        )]
+
+    def _default_query(self, goal: dict) -> str:
+        bits = [goal.get("source") or "", goal.get("topic") or "",
+                goal["kind"].replace("_GOAL", "").lower()]
+        return " ".join(bit for bit in bits if bit).strip() or "library"
+
+    def _expected_terms(self, source: Source) -> list[str]:
+        """What a reborn source should look like: its name, the
+        configured topic terms, and what it used to publish."""
+        terms: list[str] = []
+        terms += relevance_mod.tokenize(source.name.replace("-", " "))
+        for topic in self.cfg.topics:
+            terms += topic.terms()
+        for title in self.store.item_titles_for_source(source.name):
+            terms += relevance_mod.tokenize(title)
+        return sorted(set(terms))
+
+    def _emit_goals(self, trace: TraceLogger, cycle: int, decisions: list,
+                    outcomes: dict, orch, states: dict,
+                    prev_deadline_counts: dict, today) -> None:
+        """REFLECT's goal derivation: turn this cycle's receipts into
+        typed goals (deduplicated by the store while open)."""
+        by_name = {s.name: s for s in self.cfg.sources if s.enabled}
+
+        def emit(kind, key, reason, source=None, topic=None, detail=None):
+            goal_id = self.store.add_goal(
+                kind, key, reason, source=source, topic=topic,
+                detail=detail, now=self._now())
+            if goal_id is not None:
+                trace.log("goal_emitted", {
+                    "cycle": cycle, "goal_id": goal_id, "kind": kind,
+                    "key": key, "source": source, "topic": topic,
+                    "reason": reason})
+
+        failed_urls: set[str] = set()
+        for decision in decisions:
+            name = decision.source
+            outcome = outcomes.get(name)
+            source = by_name.get(name)
+            if source is None:
+                continue
+            if outcome == "error":
+                error = (orch.source_errors.get(name) if orch else "") or ""
+                low = error.lower()
+                if "404" in error or "410" in error or "not found" in low:
+                    failed_urls.add(source.url)
+                    emit(
+                        "RECOVERY_GOAL", f"recovery:{name}",
+                        f"source failed ({error}); find a replacement URL",
+                        source=name,
+                        detail={
+                            "old_url": source.url,
+                            "source_kind": source.kind,
+                            "query": f"{name} {source.url} replacement feed",
+                            "expected_terms": self._expected_terms(source),
+                        },
+                    )
+            if outcome in ("ok", "parse_anomaly"):
+                prev = prev_deadline_counts.get(name, 0)
+                if prev > 0 and self.store.source_deadline_count(name) == 0:
+                    emit(
+                        "RECOVERY_GOAL", f"recovery-section:{name}",
+                        f"source lost its deadline section"
+                        f" ({prev} deadline(s) on file before, 0 now)",
+                        source=name,
+                        detail={
+                            "old_url": source.url,
+                            "source_kind": source.kind,
+                            "query": f"{name} deadlines announcements",
+                            "expected_terms": self._expected_terms(source),
+                        },
+                    )
+        for row in self.store.urgent_thin_deadlines(today, within_days=3):
+            emit(
+                "ENRICHMENT_GOAL", f"enrich:{row['item_id']}",
+                f"deadline {row['due_date']} is inside 72h and lacks"
+                f" details (ambiguous={bool(row['ambiguous'])},"
+                f" link={'present' if row['item_link'] else 'missing'})",
+                source=row["source"],
+                detail={
+                    "item_id": row["item_id"],
+                    "due_date": row["due_date"],
+                    "query": f"{row['item_title']} {row['due_date']}"
+                             " registration details",
+                    "expected_terms": self._expected_terms(
+                        by_name[row["source"]]) if row["source"] in by_name
+                    else [],
+                },
+            )
+        for topic in self.cfg.topics:
+            coverage = self.store.topic_note_count(
+                topic.name, relevance_mod.RELEVANCE_THRESHOLD)
+            days = None
+            if topic.target_deadline:
+                try:
+                    from datetime import date as _date
+
+                    days = (
+                        _date.fromisoformat(topic.target_deadline) - today
+                    ).days
+                except ValueError:
+                    days = None
+            if (days is not None and 0 <= days < 7) or coverage < 3:
+                emit(
+                    "GAP_GOAL", f"gap:{topic.name}",
+                    f"topic coverage is {coverage} relevant note(s)"
+                    + (f"; target deadline in {days}d"
+                       if days is not None else ""),
+                    topic=topic.name,
+                    detail={
+                        "query": " ".join(topic.keywords)
+                        + " supporting material",
+                        "expected_terms": topic.terms(),
+                    },
+                )
+            # Dead citation: a topic-relevant filed note citing a URL
+            # that failed (404/410/not found) in this very cycle.
+            if failed_urls:
+                for note in self.store.filed_notes():
+                    try:
+                        scores = json.loads(note.get("topics") or "{}")
+                    except ValueError:
+                        continue
+                    if scores.get(topic.name, 0.0) < \
+                            relevance_mod.RELEVANCE_THRESHOLD:
+                        continue
+                    path = note.get("archive_path")
+                    if not path:
+                        continue
+                    try:
+                        text = Path(path).read_text(encoding="utf-8")
+                    except OSError:
+                        continue
+                    dead = [u for u in _URL_RE.findall(text)
+                            if u in failed_urls]
+                    if dead:
+                        emit(
+                            "GAP_GOAL", f"gap-cite:{topic.name}:{dead[0]}",
+                            f"filed note '{note['title']}' cites"
+                            f" {dead[0]}, which failed this cycle",
+                            source=note["source"], topic=topic.name,
+                            detail={
+                                "query": " ".join(topic.keywords)
+                                + " replacement source",
+                                "expected_terms": topic.terms(),
+                                "dead_url": dead[0],
+                            },
+                        )
 
     def _verify(self, trace: TraceLogger, orch: Orchestrator | None,
                 states: dict) -> dict:

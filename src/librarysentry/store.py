@@ -827,3 +827,13 @@ class Store:
             " FROM items WHERE archive_path IS NOT NULL"
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def item_titles_for_source(self, source: str, limit: int = 5) -> list[str]:
+        """Recent item titles of one source — a recovery goal's memory
+        of what the source used to publish (similarity evidence)."""
+        rows = self.conn.execute(
+            "SELECT title FROM items WHERE source = ?"
+            " ORDER BY first_seen LIMIT ?",
+            (source, limit),
+        ).fetchall()
+        return [row["title"] for row in rows]
