@@ -30,12 +30,22 @@ def _utcnow() -> str:
 class TraceLogger:
     """One logger per run. Append-only, fsync per event."""
 
-    def __init__(self, trace_dir: str | Path, run_id: str | None = None) -> None:
+    def __init__(
+        self,
+        trace_dir: str | Path,
+        run_id: str | None = None,
+        filename: str | None = None,
+    ) -> None:
         self.trace_dir = Path(trace_dir)
         self.trace_dir.mkdir(parents=True, exist_ok=True)
         self.run_id = run_id or uuid.uuid4().hex[:12]
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.path = self.trace_dir / f"run-{stamp}-{self.run_id}.jsonl"
+        if filename is not None:
+            # Explicit name (e.g. the autonomy loop's multi-cycle artifact).
+            # The file is still append-only; a fresh name keeps seq honest.
+            self.path = self.trace_dir / filename
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            self.path = self.trace_dir / f"run-{stamp}-{self.run_id}.jsonl"
         self._seq = 0
         self._handle = open(self.path, "a", encoding="utf-8")
         self.log("run_start", {"trace_file": self.path.name})
