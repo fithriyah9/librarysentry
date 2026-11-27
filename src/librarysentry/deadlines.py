@@ -37,6 +37,7 @@ KEYWORDS = (
     "deadline",
     "due",
     "closes",
+    "close",
     "closing",
     "submit by",
     "submitted by",
