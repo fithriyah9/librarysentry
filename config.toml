@@ -11,7 +11,8 @@
 # Max items processed in one run (hard cap, prevents runaway loops).
 max_items_per_run = 50
 # Max seconds a single fetch may take before it is abandoned.
-fetch_timeout_seconds = 15
+# The fetch layer hard-caps this at 10s (red-team addendum), whatever is set.
+fetch_timeout_seconds = 10
 # Retries for a failed fetch, with exponential backoff (1s, 2s, 4s).
 fetch_retries = 2
 

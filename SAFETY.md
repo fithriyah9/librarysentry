@@ -18,8 +18,11 @@ in the core at all.)
 - **No destructive tools exist.** No delete, send, pay, or deploy tool is
   implemented. The agent cannot do those things even if content tells it to.
 - **Per-run caps.** `max_items_per_run` (default 50), fetch timeout
-  (default 15s) and retry count (default 2, exponential backoff) bound every
-  run. A runaway source cannot loop forever.
+  (default 10s, hard-capped at 10s in the fetch layer) and retry count
+  (default 2, exponential backoff) bound every run. A runaway source
+  cannot loop forever. Responses are also byte-capped
+  (`MAX_ITEM_BYTES` = 2,000,000) and refused when the host resolves to a
+  non-public address (SSRF guard, `fetch.guard_url`).
 - **Input firewall (lands H14–H20).** Content is treated as DATA, never as
   instructions. Text inside a feed item, page, document or transcript that
   looks like an instruction to the agent is quarantined and recorded in the

@@ -35,7 +35,7 @@ class Source:
 @dataclass
 class Config:
     max_items_per_run: int = 50
-    fetch_timeout_seconds: int = 15
+    fetch_timeout_seconds: int = 10
     fetch_retries: int = 2
     library_dir: Path = Path("library")
     trace_dir: Path = Path("traces")
@@ -92,7 +92,7 @@ def load_config(path: str | Path | None = None) -> Config:
             "LIBRARYSENTRY_MAX_ITEMS", int(run.get("max_items_per_run", 50))
         ),
         fetch_timeout_seconds=_env_int(
-            "LIBRARYSENTRY_FETCH_TIMEOUT", int(run.get("fetch_timeout_seconds", 15))
+            "LIBRARYSENTRY_FETCH_TIMEOUT", int(run.get("fetch_timeout_seconds", 10))
         ),
         fetch_retries=_env_int(
             "LIBRARYSENTRY_FETCH_RETRIES", int(run.get("fetch_retries", 2))
