@@ -107,6 +107,23 @@ class TestGuardUrl(unittest.TestCase):
         with self.assertRaises(FetchRefused):
             guard_url(make_cfg(), "https://example.com/", resolver)
 
+    def test_obfuscated_ip_literals_refused(self):
+        cfg = make_cfg(allowlist_hosts=[
+            "2130706433", "0x7f.0.0.1", "0177.0.0.1", "127.0.0.1"])
+        for url in ("http://2130706433/admin",       # decimal for 127.0.0.1
+                    "http://0x7f.0.0.1/admin",        # hex part
+                    "http://0177.0.0.1/admin"):       # octal-looking part
+            with self.assertRaises(FetchRefused, msg=url):
+                guard_url(cfg, url, public_resolver)
+
+    def test_ipv4_mapped_and_cgnat_resolutions_refused(self):
+        cfg = make_cfg(allowlist_hosts=["internal.example.com"])
+        for bad_ip in ("::ffff:127.0.0.1", "::ffff:10.0.0.5",
+                       "100.64.0.1", "2002:7f00:0001::1"):
+            resolver = lambda host, port, ip=bad_ip: [ip]
+            with self.assertRaises(FetchRefused, msg=bad_ip):
+                guard_url(cfg, "https://internal.example.com/", resolver)
+
 
 class TestFetcher(unittest.TestCase):
     def setUp(self):

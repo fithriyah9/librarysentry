@@ -5,15 +5,20 @@ Rules, enforced here in code (red-team addendum, block H2–H8):
 - **Allowlist first.** The URL's host must be on the config allowlist
   (config-only; no env var can widen it) or the fetch is refused before
   any socket opens.
-- **SSRF guard.** Only http/https. The host is resolved and EVERY address
-  it resolves to must be a public unicast address: private, loopback,
-  link-local (including 169.254.169.254), multicast, reserved and
-  unspecified addresses are refused — even if the host was allowlisted by
-  mistake. IP-literal URLs are checked directly. Redirects are re-guarded
-  hop by hop, so an allowlisted page cannot bounce the fetcher somewhere
-  private. (Known limit: DNS is resolved again by urllib when connecting,
-  so a hostile DNS server could rebind between check and connect; the
-  guard still removes the realistic SSRF surface for this agent.)
+- **SSRF guard.** Only http/https. The host is resolved and EVERY
+  address it resolves to must be globally routable (``is_global`` after
+  unwrapping IPv4-mapped/6to4 IPv6 forms): private, loopback, link-local
+  (including 169.254.169.254), multicast, reserved, CGNAT and
+  unspecified addresses are refused — even if the host was allowlisted
+  by mistake. IP-literal URLs are checked directly, and obfuscated
+  literals (bare decimal integers, hex parts, leading-zero octets) are
+  refused outright. Redirects are re-guarded hop by hop — scheme,
+  allowlist and every resolved address — so an allowlisted page cannot
+  bounce the fetcher somewhere private. (Known limit, stated precisely
+  in SAFETY.md: the connection is NOT pinned to the validated address —
+  urllib resolves DNS a second time when connecting, so a hostile DNS
+  answer that changes between the two lookups (rebinding) is a residual
+  window the guard narrows but does not close.)
 - **Timeout.** One attempt never exceeds MAX_TIMEOUT_SECONDS (10s),
   whatever the config asks for.
 - **Retry with bounded exponential backoff** (1s, 2s, 4s, … capped) for
@@ -75,20 +80,47 @@ class FetchResult:
         return len(self.body)
 
 
+def _unwrap(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address"):
+    """Unwrap transitional IPv6 forms to the IPv4 address they carry,
+    so ::ffff:127.0.0.1 is judged as 127.0.0.1, not as a 'public' v6."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+    return ip
+
+
 def _ip_is_forbidden(ip_text: str) -> bool:
-    """True for any address that is not a public unicast address."""
+    """True for any address that is not a globally routable unicast
+    address. The single criterion is ``is_global`` (after unwrapping):
+    private, loopback, link-local (incl. 169.254.169.254), multicast,
+    reserved, shared/CGNAT and unspecified space are all non-global."""
     try:
-        ip = ipaddress.ip_address(ip_text)
+        ip = _unwrap(ipaddress.ip_address(ip_text))
     except ValueError:
         return True  # unparseable resolver output is not trusted
-    return (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local  # covers 169.254.169.254
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    return not ip.is_global
+
+
+def _obfuscated_ip_literal(host: str) -> bool:
+    """True when the host is an IP literal in a non-canonical encoding
+    — a bare decimal integer (http://2130706433/), hex parts
+    (http://0x7f.0.0.1/), or leading-zero octets (http://0177.0.0.1/).
+    Browsers and resolvers accept these as addresses; a canonical-text
+    check would wave them through, so they are refused outright."""
+    if host.isdigit():
+        return True  # one decimal integer = the whole address
+    parts = host.split(".")
+    if len(parts) == 4 and all(
+        p.isdigit() or p.lower().startswith("0x") for p in parts
+    ):
+        for part in parts:
+            if part.lower().startswith("0x"):
+                return True
+            if len(part) > 1 and part.startswith("0"):
+                return True  # leading zero: octal to some resolvers
+    return False
 
 
 def _default_resolver(host: str, port: int) -> list[str]:
@@ -110,6 +142,10 @@ def guard_url(cfg: Config, url: str, resolver=None) -> urllib.parse.ParseResult:
     if not host:
         raise FetchRefused(f"URL has no host: {url!r}")
     host = host.lower()
+    if _obfuscated_ip_literal(host):
+        raise FetchRefused(
+            f"SSRF guard: obfuscated IP literal refused: {host}"
+        )
     if not host_allowed(cfg, host):
         raise FetchRefused(f"host not on allowlist: {host}")
     # IP literal: check the address itself, no DNS involved.
