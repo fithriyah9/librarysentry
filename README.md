@@ -10,6 +10,10 @@ instruction hidden inside the content it reads.
 
 One sentence: an agent you can walk away from, that knows when to stop.
 
+**The Near Miss:** [NEAR-MISS.md](NEAR-MISS.md) — how our "tamper-evident"
+log never actually checked a hash, the experiment that exposed it, and the
+guardrail we added. (Also on [Dev.to](https://dev.to/fithriyah/our-tamper-evident-log-never-checked-a-hash-the-librarysentry-near-miss-4l02).)
+
 ## Status (final build state, 28 Nov 2026 — through H52–H62)
 
 Built so far, all in the 72-hour window, all committed here:
